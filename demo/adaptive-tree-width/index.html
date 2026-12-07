@@ -1,0 +1,819 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Twice the generation speed on long prompts, without touching a setting</title>
+<meta name="description" content="TensorFold picks the width of its speculative-decoding tree every round. Measured on an Intel Arc Pro B70 with Qwen3.8-27B: generation about twice as fast as the default setting at ~121,000 prompt tokens, parity on average with the best fixed width for each context and +6 % at ~121,000 tokens, identical output tokens.">
+<style>
+@font-face{font-family:"IBM Plex Sans";font-style:normal;font-weight:400;font-display:swap;src:url(/fonts/ibm-plex-sans-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Sans";font-style:normal;font-weight:600;font-display:swap;src:url(/fonts/ibm-plex-sans-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Sans";font-style:italic;font-weight:400;font-display:swap;src:url(/fonts/ibm-plex-sans-latin-400-italic.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Mono";font-style:normal;font-weight:400;font-display:swap;src:url(/fonts/ibm-plex-mono-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Mono";font-style:normal;font-weight:500;font-display:swap;src:url(/fonts/ibm-plex-mono-latin-500-normal.woff2) format("woff2")}
+:root{--bg:#f3f0e8;--surface:#ebe7dc;--text:#17171a;--muted:#5b5a55;--line:#cfc9ba;--accent:#c2410c;--ochre:#a8781c;--fixed:#17171a;--wide:#6b685f;color-scheme:light;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#151513;--surface:#1d1d1a;--text:#ecebe6;--muted:#a19f97;--line:#34332e;--accent:#f07a3e;--ochre:#d9a94a;--fixed:#ecebe6;--wide:#8f8d85;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#151513;--surface:#1d1d1a;--text:#ecebe6;--muted:#a19f97;--line:#34332e;--accent:#f07a3e;--ochre:#d9a94a;--fixed:#ecebe6;--wide:#8f8d85;color-scheme:dark}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 var(--sans)}
+.wrap{max-width:1240px;margin:0 auto;padding:0 20px 56px}
+a{color:inherit;text-decoration-color:var(--accent);text-underline-offset:3px}
+button{font:500 13px/1 var(--mono);color:var(--text);background:transparent;border:1px solid var(--line);border-radius:3px;padding:8px 11px;cursor:pointer;min-height:34px}
+button:hover{border-color:var(--muted)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-top:18px}
+.tog{display:flex;gap:6px}
+.kicker{font:500 12px/1.3 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0}
+h1{font-size:clamp(24px,3.5vw,40px);line-height:1.12;font-weight:600;letter-spacing:-.02em;margin:16px 0 18px;max-width:24em}
+h1 em{font-style:normal;color:var(--accent)}
+.sub{font-size:clamp(15px,1.5vw,18px);line-height:1.45;margin:-6px 0 18px;max-width:52em}
+.sub i{display:block;color:var(--muted);font-size:.92em}
+.tw{overflow-x:auto;margin-top:12px}
+table{border-collapse:collapse;font:400 13px/1.4 var(--mono);font-variant-numeric:tabular-nums;min-width:min(100%,560px)}
+th,td{text-align:right;padding:5px 14px 5px 0;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-weight:500;color:var(--muted)}
+th:first-child,td:first-child{text-align:left}
+tr.mean td{font-weight:500;border-bottom:0}
+td.x{color:var(--accent);font-weight:500}
+h2{font-size:clamp(19px,2.4vw,24px);line-height:1.2;font-weight:600;letter-spacing:-.01em;margin:0 0 6px}
+h3{font-size:14px;font-weight:600;margin:0 0 2px}
+.lede{font-size:clamp(15px,1.6vw,18px);color:var(--text);max-width:50em;margin:26px 0 0}
+.lede b{color:var(--text);font-weight:600}
+.note{color:var(--muted);font-size:13.5px;line-height:1.5;max-width:68em;margin:8px 0 0}
+.note b,.note code{color:var(--text)}
+code{font:.92em var(--mono)}
+section{padding:30px 0 0}
+
+/* ---------- the plate ---------- */
+.plate{margin:0}
+.stage{position:relative;width:100%;aspect-ratio:16/9;max-height:84vh;min-height:430px;border:1px solid var(--line);border-radius:4px;overflow:hidden;background:var(--bg);--s:1;touch-action:pan-y}
+@media (max-width:720px){.stage{aspect-ratio:5/8;max-height:none}}
+.stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab}
+.fb{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:30px;color:var(--muted)}
+.fb[hidden]{display:none}
+.hud{position:absolute;inset:0;pointer-events:none;font-family:var(--sans)}
+.h-ctx{position:absolute;left:calc(22px*var(--s));top:calc(18px*var(--s));width:calc(310px*var(--s))}
+.h-ctx .lab,.slow{font:500 calc(11.5px*var(--s))/1.2 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+.h-ctx .big{font:600 calc(38px*var(--s))/1.05 var(--sans);letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:calc(3px*var(--s));white-space:nowrap}
+.h-ctx .big small{font:400 calc(15px*var(--s))/1 var(--sans);letter-spacing:0;color:var(--muted)}
+.dial{display:flex;align-items:flex-end;gap:calc(5px*var(--s));margin:calc(9px*var(--s)) 0 calc(8px*var(--s));pointer-events:auto}
+.dial button{border:0;border-bottom:calc(3px*var(--s)) solid var(--line);border-radius:0;padding:0 calc(2px*var(--s)) calc(4px*var(--s));min-height:0;font:500 calc(11.5px*var(--s))/1 var(--mono);color:var(--muted);display:flex;flex-direction:column;align-items:flex-start;gap:calc(4px*var(--s));flex:1}
+.dial button i{display:block;width:calc(9px*var(--s));background:var(--line);border:1px solid var(--muted);border-radius:1px}
+.dial button[aria-pressed=true]{border-bottom-color:var(--accent);color:var(--text)}
+.dial button[aria-pressed=true] i{background:var(--accent);border-color:var(--accent)}
+.cost{font:400 calc(14.5px*var(--s))/1.3 var(--sans);color:var(--muted)}
+.cost b{font:500 calc(19px*var(--s))/1 var(--mono);color:var(--accent);font-variant-numeric:tabular-nums}
+.cost .base{display:block;font:400 calc(11.5px*var(--s))/1.4 var(--mono)}
+.legend{margin-top:calc(12px*var(--s));font:400 calc(11.5px*var(--s))/1.5 var(--sans);color:var(--muted)}
+.legend span{display:flex;align-items:center;gap:calc(6px*var(--s));white-space:nowrap}
+.legend i{width:calc(13px*var(--s));height:calc(7px*var(--s));display:inline-block;border:1px solid var(--text)}
+.legend i.a{background:linear-gradient(90deg,var(--accent) 50%,var(--fixed) 50%)}
+.legend i.o{background:var(--ochre)}
+.stage.narrow .legend{display:none}
+.h-clock{position:absolute;right:calc(22px*var(--s));top:calc(18px*var(--s));text-align:right}
+.clk{font:500 calc(30px*var(--s))/1.05 var(--mono);font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.slow{margin-top:calc(6px*var(--s))}
+.slow b{color:var(--accent);font-weight:500}
+.h-mid{position:absolute;left:50%;top:calc(18px*var(--s));transform:translateX(-50%);width:calc(100% - 2*350px*var(--s));max-width:calc(640px*var(--s));text-align:center}
+.narr{margin:0;font:400 calc(17.5px*var(--s))/1.35 var(--sans);color:var(--text);transition:opacity .35s;text-wrap:balance}
+.narr b{font-weight:600}
+.narr .a{color:var(--accent);font-weight:600}
+.punch{position:absolute;left:0;right:0;top:0;opacity:0;transform:translateY(calc(8px*var(--s)));transition:opacity .5s,transform .5s}
+.punch.on{opacity:1;transform:none}
+.punch .pc{font:600 calc(62px*var(--s))/1 var(--sans);letter-spacing:-.03em;color:var(--accent);font-variant-numeric:tabular-nums}
+.punch .p1{font:600 calc(17px*var(--s))/1.3 var(--sans);margin-top:calc(4px*var(--s))}
+.punch .p1b{font:600 calc(15px*var(--s))/1.3 var(--sans);color:var(--accent);margin-top:calc(3px*var(--s))}
+.punch .p2{font:400 calc(12.5px*var(--s))/1.45 var(--mono);color:var(--muted);margin-top:calc(5px*var(--s))}
+.punch .p3{font:400 italic calc(15px*var(--s))/1.35 var(--sans);margin-top:calc(8px*var(--s));display:none}
+.lane{position:absolute;left:0;top:0;width:calc(280px*var(--s));margin-left:calc(-140px*var(--s));text-align:center;will-change:transform}
+.lane .n{font:600 calc(16px*var(--s))/1.2 var(--sans);display:inline-flex;align-items:center;gap:calc(7px*var(--s));white-space:nowrap}
+.lane .n i{width:calc(11px*var(--s));height:calc(11px*var(--s));display:inline-block;flex:none}
+.lane.adaptive .n{color:var(--accent)}
+.lane.adaptive .n i{background:var(--accent);border-radius:50%}
+.lane.best .n i{background:var(--fixed)}
+.lane.wide .n{color:var(--wide)}
+.lane.wide .n i{background:var(--wide)}
+.lane .r{font:400 calc(12.5px*var(--s))/1.3 var(--sans);color:var(--muted);text-wrap:balance}
+.lane .st{font:500 calc(13px*var(--s))/1.35 var(--mono);font-variant-numeric:tabular-nums;margin-top:calc(3px*var(--s));white-space:nowrap}
+.lane .st .w{display:inline-block;min-width:4.6em;text-align:right}
+.lane .st .m{color:var(--muted)}
+.lane .st.done{color:var(--text)}
+.lane.adaptive .st.first{color:var(--accent)}
+.stack{position:absolute;left:0;top:0;font:500 calc(10.5px*var(--s))/1.25 var(--mono);color:var(--muted);letter-spacing:.06em;text-transform:uppercase;white-space:nowrap;text-align:center}
+.brand .t{font:600 calc(14.5px*var(--s))/1.3 var(--sans);letter-spacing:0;text-transform:none;color:var(--text)}
+.brand{flex-wrap:wrap;align-items:baseline;display:none;position:absolute;left:calc(22px*var(--s));right:calc(22px*var(--s));bottom:calc(14px*var(--s));font:500 calc(11.5px*var(--s))/1.3 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--muted);justify-content:space-between;gap:4px 20px}
+.bar{display:flex;align-items:center;gap:12px;margin-top:10px}
+.bar button{min-width:76px}
+.bar input{flex:1;accent-color:var(--accent);min-width:0}
+.bar .hint{font:400 12px/1.2 var(--mono);color:var(--muted)}
+@media (max-width:900px){.bar .hint{display:none}}
+/* narrow stage: two-row header, short lane labels */
+.stage.narrow .h-mid{left:calc(14px*var(--s));right:calc(14px*var(--s));top:calc(168px*var(--s));transform:none;width:auto;max-width:none;text-align:left}
+.stage.narrow .h-ctx{left:calc(14px*var(--s));top:calc(12px*var(--s));width:calc(240px*var(--s))}
+.stage.narrow .h-clock{right:calc(14px*var(--s));top:calc(12px*var(--s))}
+.stage.narrow .h-ctx .big{font-size:calc(30px*var(--s))}
+.stage.narrow .clk{font-size:calc(22px*var(--s))}
+.stage.narrow .narr{font-size:calc(15px*var(--s))}
+.stage.narrow .punch .pc{font-size:calc(38px*var(--s))}
+.stage.narrow .punch .p2{font-size:calc(10px*var(--s))}
+.stage.narrow .punch .l3{display:none}
+.stage.narrow .punch .p1b{font-size:calc(13px*var(--s))}
+.stage.narrow .punch .p1{font-size:calc(14px*var(--s))}
+.stage.narrow .lane{width:calc(150px*var(--s));margin-left:calc(-75px*var(--s))}
+.stage.narrow .lane .r{font-size:calc(11px*var(--s))}
+.stage.narrow .lane .n{font-size:calc(14px*var(--s))}
+.stage.narrow .lane .st{font-size:calc(11px*var(--s))}
+.stage.narrow .lane .st .w{min-width:0}
+.stage.narrow .stack{font-size:calc(9px*var(--s))}
+
+/* ---------- capture mode ---------- */
+body.capture{overflow:hidden}
+body.capture .chrome{display:none!important}
+body.capture .wrap{max-width:none;margin:0;padding:0}
+body.capture .stage{border:0;border-radius:0;max-height:none;min-height:0;aspect-ratio:auto;width:1920px;height:1080px}
+body.capture.sq .stage{width:1080px;height:1080px}
+body.capture .brand{display:flex}
+body.capture .punch .p3{display:block}
+body.capture .stage canvas{cursor:default}
+
+/* ---------- results ---------- */
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:14px}
+.tile{border:1px solid var(--line);border-radius:4px;padding:13px 15px;background:var(--surface)}
+.tile.win{border-color:var(--accent)}
+.tile .lab{font-size:13px;color:var(--muted)}
+.tile .big{font:600 30px/1.15 var(--sans);letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin:3px 0 2px}
+.tile.win .big{color:var(--accent)}
+.tile .sub{font:400 12px/1.5 var(--mono);color:var(--muted);font-variant-numeric:tabular-nums}
+@media (max-width:900px){.tiles{grid-template-columns:repeat(2,1fr)}}
+.srow{display:grid;grid-template-columns:190px 1fr 190px;gap:12px;align-items:center;border-top:1px solid var(--line);padding:5px 0}
+.srow:first-child{margin-top:12px}
+.srow .l,.srow .r{font-size:12.5px;color:var(--muted);line-height:1.4}
+.srow .l b,.srow .r b{display:block;color:var(--text);font-weight:600;font-size:13.5px}
+.srow .r{font-family:var(--mono);font-size:12px}
+.srow svg{display:block;width:100%;height:auto;overflow:visible}
+@media (max-width:760px){.srow{grid-template-columns:1fr}.srow .r{padding-bottom:6px}}
+svg text{font:400 10.5px var(--mono);fill:var(--muted)}
+svg text.strong{fill:var(--text);font-weight:500}
+svg .grid{stroke:var(--line);stroke-width:1}
+svg .zero{stroke:var(--text);stroke-width:1.2}
+svg .pd{fill:var(--bg);stroke:var(--text);stroke-width:1.3}
+svg .pd.up{fill:var(--accent);stroke:var(--accent)}
+svg .se{stroke:var(--accent);stroke-width:2.5}
+svg .mean{fill:var(--accent);stroke:var(--bg);stroke-width:1}
+.panels{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:14px}
+@media (max-width:980px){.panels{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:480px){.panels{grid-template-columns:1fr}}
+.panel{border:1px solid var(--line);border-radius:4px;padding:11px 12px 6px}
+.panel .ps{font:400 11.5px/1.4 var(--mono);color:var(--muted)}
+.panel svg{display:block;width:100%;height:auto}
+.panel svg text{font-size:11.5px}
+svg .fx{fill:none;stroke:var(--text);stroke-width:1.5}
+svg .fxd{fill:var(--bg);stroke:var(--text);stroke-width:1.2}
+svg .fxb{fill:var(--text);stroke:var(--text)}
+svg .ad{stroke:var(--accent);stroke-width:2}
+svg text.adt{fill:var(--accent);font-weight:500}
+svg .g100{stroke:var(--muted);stroke-width:1;stroke-dasharray:2 3}
+.fine{border-top:1px solid var(--line);margin-top:30px;padding-top:18px}
+.same{margin:0;font-size:15px;max-width:60em}
+.same b{font-weight:600}
+
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="chrome">
+  <div class="top">
+    <p class="kicker" data-t="kicker"></p>
+    <div class="tog">
+      <button id="lang" type="button" aria-label="Language"></button>
+      <button id="theme" type="button" aria-label="Theme"></button>
+    </div>
+  </div>
+  <h1 data-t="h1"></h1>
+  <p class="sub" data-t="sub"></p>
+</header>
+
+<figure class="plate">
+  <div class="stage" id="stage">
+    <canvas id="gl" aria-hidden="true"></canvas>
+    <div class="fb" id="fb" hidden data-t="fb"></div>
+    <div class="hud" id="hud">
+      <div class="h-ctx">
+        <div class="lab" data-t="ctxlab"></div>
+        <div class="big"><span id="ctxv"></span> <small data-t="tokens"></small></div>
+        <div class="dial" id="dial" role="group"></div>
+        <div class="cost"><b id="pnv"></b> <span data-t="pernode"></span><span class="base" id="basev"></span></div>
+        <div class="legend" id="legend"></div>
+      </div>
+      <div class="h-mid">
+        <p class="narr" id="narr"></p>
+        <div class="punch" id="punch"></div>
+      </div>
+      <div class="h-clock">
+        <div class="clk" id="clk"></div>
+        <div class="slow" id="slow"></div>
+      </div>
+      <div class="lane" id="lane0"></div>
+      <div class="lane" id="lane1"></div>
+      <div class="lane" id="lane2"></div>
+      <div class="stack" id="stackl"></div>
+      <div class="brand" id="brand"></div>
+    </div>
+  </div>
+  <div class="bar chrome">
+    <button id="play" type="button"></button>
+    <input id="scrub" type="range" min="0" max="1000" value="0" step="1" aria-label="Timeline">
+    <span class="hint" data-t="hint"></span>
+  </div>
+  <figcaption class="note chrome" id="heronote"></figcaption>
+</figure>
+
+<main class="chrome">
+<p class="lede" data-t="lede"></p>
+<section aria-labelledby="h-res">
+  <h2 id="h-res" data-t="h_res"></h2>
+  <p class="note" data-t="res_note"></p>
+  <div class="tiles" id="tiles"></div>
+</section>
+
+<section aria-labelledby="h-live">
+  <h2 id="h-live" data-t="h_live"></h2>
+  <p class="note" id="livenote"></p>
+  <div class="tw" id="livetbl"></div>
+</section>
+
+<section aria-labelledby="h-spread" id="spread">
+  <h2 id="h-spread" data-t="h_spread"></h2>
+  <p class="note" data-t="spread_intro"></p>
+  <div id="strips"></div>
+  <p class="note" id="spreadnote"></p>
+</section>
+
+<section aria-labelledby="h-chart">
+  <h2 id="h-chart" data-t="h_chart"></h2>
+  <p class="note" data-t="chart_intro"></p>
+  <div class="panels" id="panels"></div>
+  <p class="note" id="chartnote"></p>
+</section>
+
+<section class="fine">
+  <p class="same" id="same"></p>
+  <p class="note" id="setup"></p>
+  <p class="note"><a href="#article" id="article" data-t="article"></a></p>
+</section>
+</main>
+</div>
+<script src="three.min.js"></script>
+<script>
+"use strict";
+/* Data: facts.json (measured headline numbers) and the three replayed prompts of replay-trajectories.json
+   (rounds as [w, k, ms, par, acc]). Every number on this page comes from these two objects. */
+const FACTS={"note":"Arc Pro B70, Qwen3.8-27B GPTQ Int4 + DFlash2 drafter, greedy, 256 tokens/request, fresh server per arm. Same tokens (token_sha256) on every arm and prompt.","regimes":{"text":{"label":"short text (~30 prompt tokens)","prompts":10,"best_fixed_width":13,"measured":{"adaptive_tok_s":93.74,"best_fixed_tok_s":93.97,"adaptive_vs_best_fixed_pct":-0.21,"stderr_pct":0.75,"adaptive_ahead":4,"per_prompt_pct":{"text01":-3.49,"text02":1.5,"text03":3.76,"text04":0.65,"text05":-0.59,"text06":-3.51,"text07":-0.27,"text08":2.47,"text09":-1.26,"text10":-1.38}},"replay_tok_s_by_fixed_width":{"1":49.76,"2":64.77,"3":73.34,"4":78.48,"5":83.81,"6":86.32,"7":88.75,"8":90.88,"9":91.75,"10":92.19,"11":92.46,"12":93.41,"13":93.93,"14":93.86,"15":94.03},"replay_adaptive_tok_s":93.68,"round_time_ms":{"base":35.24,"per_node":0.404}},"code":{"label":"short code (~35 prompt tokens)","prompts":10,"best_fixed_width":14,"measured":{"adaptive_tok_s":149.14,"best_fixed_tok_s":148.61,"adaptive_vs_best_fixed_pct":0.36,"stderr_pct":0.56,"adaptive_ahead":7,"per_prompt_pct":{"code01":-1.4,"code02":3.41,"code03":1.78,"code04":0.35,"code05":2.08,"code06":-1.42,"code07":-2.4,"code08":0.08,"code09":0.76,"code10":0.39}},"replay_tok_s_by_fixed_width":{"1":54.96,"2":76.95,"3":95.5,"4":110.28,"5":124.76,"6":133.92,"7":143.39,"8":147.26,"9":147.92,"10":147.19,"11":147.45,"12":147.82,"13":148.36,"14":148.46,"15":147.65},"replay_adaptive_tok_s":149.97,"round_time_ms":{"base":34.51,"per_node":0.446}},"deep":{"label":"code, ~7,600 prompt tokens","prompts":16,"best_fixed_width":7,"measured":{"adaptive_tok_s":82.31,"best_fixed_tok_s":82.5,"adaptive_vs_best_fixed_pct":-0.29,"stderr_pct":0.53,"adaptive_ahead":6,"per_prompt_pct":{"deep01":-6.31,"deep02":-0.18,"deep03":0.8,"deep04":3.05,"deep05":-2.55,"deep06":1.13,"deep07":1.29,"deep08":-0.85,"deep09":-0.06,"deep10":-0.83,"deep11":-1.02,"deep12":1.64,"deep13":-0.64,"deep14":-1.12,"deep15":-0.28,"deep16":1.24}},"replay_tok_s_by_fixed_width":{"1":47.77,"2":61.1,"3":69.99,"4":75.96,"5":79.33,"6":81.38,"7":82.69,"8":82.37,"9":81.22,"10":79.98,"11":79.21,"12":78.75,"13":77.67,"14":76.17,"15":75.09},"replay_adaptive_tok_s":82.89,"round_time_ms":{"base":37.05,"per_node":1.41}},"long":{"label":"code, ~121,000 prompt tokens","prompts":8,"best_fixed_width":3,"measured":{"adaptive_tok_s":31.84,"best_fixed_tok_s":29.99,"adaptive_vs_best_fixed_pct":6.17,"stderr_pct":1.26,"adaptive_ahead":8,"per_prompt_pct":{"long1":3.95,"long2":8.17,"long3":9.02,"long4":10.45,"long5":1.65,"long6":1.65,"long7":9.43,"long8":5.01}},"replay_tok_s_by_fixed_width":{"1":26.96,"2":29.36,"3":29.8,"4":29.05,"5":27.62,"6":26.72,"7":25.15,"8":23.65,"9":22.13,"10":20.98,"11":19.82,"12":18.85,"13":17.96,"14":17.08,"15":16.25},"replay_adaptive_tok_s":32.08,"round_time_ms":{"base":53.25,"per_node":14.334}}}};
+const TRAJ={"code":{"prompt":"code09","best_fixed":14,"base_ms":34.509,"per_node_ms":0.4457,"series":{"adaptive":{"tok_s":135.42,"rounds":[[7,8,37.628,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[15,7,41.193,[-1,0,1,2,3,4,0,6,7,8,5,0,11,12,13],[0,1,2,3,4,5]],[11,8,39.411,[-1,0,1,2,3,4,5,4,7,2,9],[0,1,2,3,4,5,6]],[11,8,39.411,[-1,0,1,2,3,4,5,1,4,7,9],[0,1,2,3,4,5,6]],[15,3,41.193,[-1,-1,1,2,3,0,0,5,0,6,7,8,1,9,10],[1,2]],[7,2,37.628,[-1,0,1,2,3,4,5],[0]],[15,4,41.193,[-1,0,1,2,3,-1,4,6,4,5,-1,5,8,9,11],[5,9,13]],[6,5,37.182,[-1,0,1,2,2,4],[0,1,2,3]],[15,2,41.193,[-1,0,0,-1,2,1,3,6,4,7,5,10,4,12,8],[3]],[13,4,40.302,[-1,0,1,2,1,0,5,-1,4,3,-1,4,1],[0,1,2]],[12,4,39.856,[-1,0,1,2,3,2,5,6,4,3,4,7],[0,1,2]],[15,3,41.193,[-1,-1,0,2,0,4,0,1,6,7,3,10,11,1,13],[0,6]],[12,8,39.856,[-1,0,1,2,3,4,2,6,5,5,7,10],[0,1,2,3,4,5,8]],[15,2,41.193,[-1,0,0,2,-1,4,1,3,5,7,6,1,8,10,9],[0]],[15,7,41.193,[-1,0,1,1,3,4,0,0,1,5,0,2,2,7,8],[0,1,3,4,5,9]],[7,8,37.628,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[15,6,41.193,[-1,0,1,0,0,4,5,6,3,8,3,1,11,2,9],[0,4,5,6,7]],[8,8,38.074,[-1,0,1,2,3,4,5,5],[0,1,2,3,4,5,6]],[15,3,41.193,[-1,-1,0,-1,1,-1,4,3,0,1,0,0,2,5,2],[0,2]],[14,7,40.748,[-1,0,1,2,3,4,5,-1,7,8,9,10,11,12],[0,1,2,3,4,5]],[15,2,41.193,[-1,0,1,2,3,0,5,6,7,4,8,0,11,12,13],[0]],[15,8,41.193,[-1,0,1,2,3,4,5,2,2,2,7,9,8,11,13],[0,1,2,3,4,5,6]],[13,6,40.302,[-1,0,1,2,1,3,5,4,6,7,9,2,11],[0,1,2,3,5]],[8,8,38.074,[-1,0,1,2,3,4,5,0],[0,1,2,3,4,5,6]],[11,8,39.411,[-1,0,1,2,3,4,5,3,3,7,8],[0,1,2,3,4,5,6]],[15,8,41.193,[-1,0,1,2,3,4,-1,5,6,8,9,10,5,11,-1],[0,1,2,3,4,5,12]],[15,5,41.193,[-1,0,1,2,3,4,0,6,7,0,9,10,0,12,13],[0,1,2,3]],[15,5,41.193,[-1,0,1,2,-1,4,5,6,3,-1,7,9,8,12,11],[0,1,2,3]],[9,8,38.519,[-1,0,1,2,3,4,5,4,5],[0,1,2,3,4,5,6]],[15,1,41.193,[-1,0,1,0,0,4,3,6,0,7,5,2,9,11,1],[]],[15,3,41.193,[-1,0,-1,1,0,-1,5,2,6,4,8,0,3,7,3],[0,4]],[15,8,41.193,[-1,0,0,1,3,4,5,2,7,6,8,10,1,12,11],[0,2,7,8,10,11,14]],[11,6,39.411,[-1,0,1,2,2,3,2,4,2,6,8],[0,1,2,4,7]],[7,8,37.628,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[15,3,41.193,[-1,-1,-1,1,0,2,0,-1,1,5,6,4,0,8,3],[1,8]],[15,4,41.193,[-1,0,1,2,3,1,4,3,7,1,9,8,6,1,13],[0,1,13]],[7,8,37.628,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[15,3,41.193,[-1,0,1,2,0,4,5,3,6,7,8,3,9,3,3],[0,1]],[10,7,38.965,[-1,0,1,2,3,4,5,4,5,7],[0,1,2,3,4,7]],[15,4,41.193,[-1,0,0,1,3,0,5,6,2,4,9,10,7,12,-1],[0,1,3]],[15,6,41.193,[-1,0,1,2,3,4,0,4,5,7,6,10,11,5,4],[0,1,2,3,4]],[15,4,41.193,[-1,0,1,1,1,-1,2,4,6,8,5,0,9,7,1],[0,1,4]],[9,1,38.519,[-1,0,1,2,3,4,5,3,3],[]],[7,8,37.628,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[15,4,41.193,[-1,0,-1,2,1,4,3,6,1,3,-1,10,5,8,7],[2,3,9]],[11,8,39.411,[-1,0,1,2,3,4,5,4,7,-1,9],[0,1,2,3,4,5,6]],[15,5,41.193,[-1,0,1,2,3,1,3,5,3,7,3,10,4,6,8],[0,1,2,3]]]},"fixed14":{"tok_s":133.15,"rounds":[[14,8,40.748,[-1,0,1,2,3,4,5,3,7,8,1,10,11,12],[0,1,2,3,4,5,6]],[14,7,40.748,[-1,0,1,2,3,4,0,6,7,8,5,0,11,12],[0,1,2,3,4,5]],[14,8,40.748,[-1,0,1,2,3,4,5,4,7,2,9,10,11,4],[0,1,2,3,4,5,6]],[14,8,40.748,[-1,0,1,2,3,4,5,1,4,7,9,4,11,7],[0,1,2,3,4,5,6]],[14,3,40.748,[-1,-1,1,2,3,0,0,5,0,6,7,8,1,9],[1,2]],[14,2,40.748,[-1,0,1,2,3,4,5,-1,0,7,8,9,10,-1],[0]],[14,4,40.748,[-1,0,1,2,3,-1,4,6,4,5,-1,5,8,9],[5,9,13]],[14,5,40.748,[-1,0,1,2,2,4,2,2,3,5,8,9,3,3],[0,1,2,3]],[14,2,40.748,[-1,0,0,-1,2,1,3,6,4,7,5,10,4,12],[3]],[14,4,40.748,[-1,0,1,2,1,0,5,-1,4,3,-1,4,1,0],[0,1,2]],[14,4,40.748,[-1,0,1,2,3,2,5,6,4,3,4,7,0,6],[0,1,2]],[14,3,40.748,[-1,-1,0,2,0,4,0,1,6,7,3,10,11,1],[0,6]],[14,8,40.748,[-1,0,1,2,3,4,2,6,5,5,7,10,5,5],[0,1,2,3,4,5,8]],[14,2,40.748,[-1,0,0,2,-1,4,1,3,5,7,6,1,8,10],[0]],[14,7,40.748,[-1,0,1,1,3,4,0,0,1,5,0,2,2,7],[0,1,3,4,5,9]],[14,8,40.748,[-1,0,1,2,3,4,5,5,4,2,9,10,11,8],[0,1,2,3,4,5,6]],[14,6,40.748,[-1,0,1,0,0,4,5,6,3,8,3,1,11,2],[0,4,5,6,7]],[14,8,40.748,[-1,0,1,2,3,4,5,5,5,5,0,10,11,12],[0,1,2,3,4,5,6]],[14,3,40.748,[-1,-1,0,-1,1,-1,4,3,0,1,0,0,2,5],[0,2]],[14,7,40.748,[-1,0,1,2,3,4,5,-1,7,8,9,10,11,12],[0,1,2,3,4,5]],[14,2,40.748,[-1,0,1,2,3,0,5,6,7,4,8,0,11,12],[0]],[14,8,40.748,[-1,0,1,2,3,4,5,2,2,2,7,9,8,11],[0,1,2,3,4,5,6]],[14,6,40.748,[-1,0,1,2,1,3,5,4,6,7,9,2,11,-1],[0,1,2,3,5]],[14,8,40.748,[-1,0,1,2,3,4,5,0,0,8,9,10,11,12],[0,1,2,3,4,5,6]],[14,8,40.748,[-1,0,1,2,3,4,5,3,3,7,8,3,5,9],[0,1,2,3,4,5,6]],[14,8,40.748,[-1,0,1,2,3,4,-1,5,6,8,9,10,5,11],[0,1,2,3,4,5,12]],[14,5,40.748,[-1,0,1,2,3,4,0,6,7,0,9,10,0,12],[0,1,2,3]],[14,5,40.748,[-1,0,1,2,-1,4,5,6,3,-1,7,9,8,12],[0,1,2,3]],[14,8,40.748,[-1,0,1,2,3,4,5,4,5,7,5,4,11,4],[0,1,2,3,4,5,6]],[14,1,40.748,[-1,0,1,0,0,4,3,6,0,7,5,2,9,11],[]],[14,3,40.748,[-1,0,-1,1,0,-1,5,2,6,4,8,0,3,7],[0,4]],[14,7,40.748,[-1,0,0,1,3,4,5,2,7,6,8,10,1,12],[0,2,7,8,10,11]],[14,6,40.748,[-1,0,1,2,3,4,5,4,3,3,3,7,8,1],[0,1,2,3,9]],[14,8,40.748,[-1,0,1,2,3,4,5,-1,7,8,9,10,11,12],[0,1,2,3,4,5,6]],[14,3,40.748,[-1,0,0,0,0,-1,2,1,2,3,1,8,6,1],[0,3]],[14,5,40.748,[-1,0,1,2,3,2,3,3,2,5,4,2,7,8],[0,1,2,11]],[14,8,40.748,[-1,0,1,2,3,4,5,3,7,8,7,10,7,12],[0,1,2,3,4,5,6]],[14,3,40.748,[-1,0,1,2,0,4,5,3,6,7,8,3,9,3],[0,1]],[14,7,40.748,[-1,0,1,2,3,4,5,4,5,7,4,10,5,7],[0,1,2,3,4,7]],[14,4,40.748,[-1,0,0,1,3,0,5,6,2,4,9,10,7,12],[0,1,3]],[14,6,40.748,[-1,0,1,2,3,4,0,4,5,7,6,10,11,5],[0,1,2,3,4]],[14,4,40.748,[-1,0,1,1,1,-1,2,4,6,8,5,0,9,7],[0,1,4]],[14,2,40.748,[-1,0,1,2,3,4,5,3,3,8,9,7,11,-1],[13]],[14,8,40.748,[-1,0,1,2,3,4,5,5,5,5,0,10,11,12],[0,1,2,3,4,5,9]],[14,4,40.748,[-1,0,1,2,0,4,2,3,3,1,5,6,7,12],[0,1,9]],[14,8,40.748,[-1,0,1,2,3,4,5,3,7,8,2,10,11,12],[0,1,2,3,4,5,6]],[14,4,40.748,[-1,0,1,2,2,0,2,6,3,2,5,4,10,7],[0,1,2]]]},"fixed15":{"tok_s":134.57,"rounds":[[15,8,41.193,[-1,0,1,2,3,4,5,3,7,8,1,10,11,12,13],[0,1,2,3,4,5,6]],[15,7,41.193,[-1,0,1,2,3,4,0,6,7,8,5,0,11,12,13],[0,1,2,3,4,5]],[15,8,41.193,[-1,0,1,2,3,4,5,4,7,2,9,10,11,4,13],[0,1,2,3,4,5,6]],[15,8,41.193,[-1,0,1,2,3,4,5,1,4,7,9,4,11,7,8],[0,1,2,3,4,5,6]],[15,3,41.193,[-1,-1,1,2,3,0,0,5,0,6,7,8,1,9,10],[1,2]],[15,2,41.193,[-1,0,1,2,3,4,5,-1,0,7,8,9,10,-1,12],[0]],[15,4,41.193,[-1,0,1,2,3,-1,4,6,4,5,-1,5,8,9,11],[5,9,13]],[15,5,41.193,[-1,0,1,2,2,4,2,2,3,5,8,9,3,3,3],[0,1,2,3]],[15,2,41.193,[-1,0,0,-1,2,1,3,6,4,7,5,10,4,12,8],[3]],[15,4,41.193,[-1,0,1,2,1,0,5,-1,4,3,-1,4,1,0,7],[0,1,2]],[15,4,41.193,[-1,0,1,2,3,2,5,6,4,3,4,7,0,6,12],[0,1,2]],[15,3,41.193,[-1,-1,0,2,0,4,0,1,6,7,3,10,11,1,13],[0,6]],[15,8,41.193,[-1,0,1,2,3,4,2,6,5,5,7,10,5,5,2],[0,1,2,3,4,5,8]],[15,2,41.193,[-1,0,0,2,-1,4,1,3,5,7,6,1,8,10,9],[0]],[15,7,41.193,[-1,0,1,1,3,4,0,0,1,5,0,2,2,7,8],[0,1,3,4,5,9]],[15,8,41.193,[-1,0,1,2,3,4,5,5,4,2,9,10,11,8,5],[0,1,2,3,4,5,6]],[15,6,41.193,[-1,0,1,0,0,4,5,6,3,8,3,1,11,2,9],[0,4,5,6,7]],[15,8,41.193,[-1,0,1,2,3,4,5,5,5,5,0,10,11,12,13],[0,1,2,3,4,5,6]],[15,3,41.193,[-1,-1,0,-1,1,-1,4,3,0,1,0,0,2,5,2],[0,2]],[15,7,41.193,[-1,0,1,2,3,4,5,-1,7,8,9,10,11,12,0],[0,1,2,3,4,5]],[15,2,41.193,[-1,0,1,2,3,0,5,6,7,4,8,0,11,12,13],[0]],[15,8,41.193,[-1,0,1,2,3,4,5,2,2,2,7,9,8,11,13],[0,1,2,3,4,5,6]],[15,6,41.193,[-1,0,1,2,1,3,5,4,6,7,9,2,11,-1,0],[0,1,2,3,5]],[15,8,41.193,[-1,0,1,2,3,4,5,0,0,8,9,10,11,12,0],[0,1,2,3,4,5,6]],[15,8,41.193,[-1,0,1,2,3,4,5,3,3,7,8,3,5,9,10],[0,1,2,3,4,5,6]],[15,8,41.193,[-1,0,1,2,3,4,-1,5,6,8,9,10,5,11,-1],[0,1,2,3,4,5,12]],[15,5,41.193,[-1,0,1,2,3,4,0,6,7,0,9,10,0,12,13],[0,1,2,3]],[15,5,41.193,[-1,0,1,2,-1,4,5,6,3,-1,7,9,8,12,11],[0,1,2,3]],[15,8,41.193,[-1,0,1,2,3,4,5,4,5,7,5,4,11,4,7],[0,1,2,3,4,5,6]],[15,1,41.193,[-1,0,1,0,0,4,3,6,0,7,5,2,9,11,1],[]],[15,3,41.193,[-1,0,-1,1,0,-1,5,2,6,4,8,0,3,7,3],[0,4]],[15,8,41.193,[-1,0,0,1,3,4,5,2,7,6,8,10,1,12,11],[0,2,7,8,10,11,14]],[15,6,41.193,[-1,0,1,2,2,3,2,4,2,6,8,4,11,12,10],[0,1,2,4,7]],[15,8,41.193,[-1,0,1,2,3,4,5,5,0,8,9,10,11,12,0],[0,1,2,3,4,5,6]],[15,3,41.193,[-1,-1,-1,1,0,2,0,-1,1,5,6,4,0,8,3],[1,8]],[15,4,41.193,[-1,0,1,2,3,1,4,3,7,1,9,8,6,1,13],[0,1,13]],[15,8,41.193,[-1,0,1,2,3,4,5,3,7,8,7,10,7,12,3],[0,1,2,3,4,5,6]],[15,3,41.193,[-1,0,1,2,0,4,5,3,6,7,8,3,9,3,3],[0,1]],[15,7,41.193,[-1,0,1,2,3,4,5,4,5,7,4,10,5,7,7],[0,1,2,3,4,7]],[15,4,41.193,[-1,0,0,1,3,0,5,6,2,4,9,10,7,12,-1],[0,1,3]],[15,6,41.193,[-1,0,1,2,3,4,0,4,5,7,6,10,11,5,4],[0,1,2,3,4]],[15,4,41.193,[-1,0,1,1,1,-1,2,4,6,8,5,0,9,7,1],[0,1,4]],[15,3,41.193,[-1,0,1,2,3,4,5,3,3,8,9,7,11,-1,13],[13,14]],[15,8,41.193,[-1,0,1,2,3,4,5,4,7,5,5,7,5,4,4],[0,1,2,3,4,5,10]],[15,8,41.193,[-1,0,1,-1,3,2,1,6,4,-1,7,1,10,12,5],[0,1,6,7,10,12,13]],[15,7,41.193,[-1,0,1,2,3,4,3,3,5,6,9,5,7,12,5],[0,1,2,3,4,5]]]}}},"deep":{"prompt":"deep15","best_fixed":7,"base_ms":37.048,"per_node_ms":1.4098,"series":{"adaptive":{"tok_s":99.4,"rounds":[[13,4,55.375,[-1,0,0,1,2,-1,4,6,5,3,9,7,1],[0,1,12]],[11,3,52.555,[-1,0,-1,2,2,1,4,5,7,6,1],[0,1]],[8,8,48.326,[-1,0,1,2,3,4,3,5],[0,1,2,3,4,5,7]],[8,3,48.326,[-1,0,-1,-1,-1,4,0,5],[0,1]],[8,4,48.326,[-1,-1,1,0,3,2,0,6],[0,6,7]],[7,7,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5]],[9,3,49.736,[-1,0,-1,2,0,3,-1,6,1],[0,1]],[4,3,42.687,[-1,0,-1,0],[0,3]],[8,3,48.326,[-1,0,1,2,1,4,0,3],[0,6]],[8,4,48.326,[-1,-1,0,-1,1,2,3,4],[0,2,5]],[7,3,46.916,[-1,0,1,2,3,4,5],[0,1]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[11,5,52.555,[-1,0,1,2,3,3,5,4,-1,8,9],[0,1,2,3]],[6,2,45.507,[-1,-1,-1,2,-1,0],[0]],[9,2,49.736,[-1,0,-1,0,1,4,5,6,7],[0]],[11,8,52.555,[-1,0,1,2,3,4,5,-1,0,8,9],[0,1,2,3,4,5,6]],[5,6,44.097,[-1,0,1,2,3],[0,1,2,3,4]],[6,6,45.507,[-1,0,1,2,3,4],[0,1,2,3,4]],[6,3,45.507,[-1,-1,-1,1,0,-1],[0,4]],[3,2,41.277,[-1,0,1],[0]],[7,4,46.916,[-1,0,1,-1,-1,-1,3],[0,1,2]],[7,5,46.916,[-1,0,1,-1,2,-1,1],[0,1,2,4]],[7,3,46.916,[-1,0,1,2,1,2,3],[0,1]],[9,8,49.736,[-1,0,1,2,3,4,1,5,4],[0,1,2,3,4,5,7]],[6,5,45.507,[-1,0,1,2,3,4],[0,1,2,3]],[7,7,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5]],[8,3,48.326,[-1,0,-1,0,0,-1,4,1],[0,3]],[6,4,45.507,[-1,0,1,-1,3,-1],[0,1,2]],[11,5,52.555,[-1,0,1,0,-1,4,2,3,7,5,6],[0,1,2,6]],[7,3,46.916,[-1,0,1,2,3,4,5],[0,1]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[11,4,52.555,[-1,0,1,1,2,4,3,3,6,8,9],[0,1,3]],[9,3,49.736,[-1,0,1,2,3,2,5,4,4],[0,1]],[9,6,49.736,[-1,0,1,0,2,4,2,3,5],[0,1,2,4,5]],[10,8,51.146,[-1,0,1,2,3,4,5,-1,-1,7],[0,1,2,3,4,5,6]],[12,3,53.965,[-1,0,1,1,2,3,1,4,5,0,7,8],[0,9]],[13,3,55.375,[-1,0,1,2,0,3,1,1,4,5,8,6,7],[0,1]],[5,5,44.097,[-1,0,1,2,0],[0,1,2,3]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[10,3,51.146,[-1,-1,0,1,0,0,0,6,2,7],[0,2]],[9,4,49.736,[-1,0,-1,1,2,3,5,1,6],[0,1,3]],[7,1,46.916,[-1,0,1,2,3,4,5],[]],[15,5,58.195,[-1,-1,0,2,3,1,5,6,-1,8,9,10,4,12,7],[8,9,10,11]],[6,5,45.507,[-1,0,1,2,3,4],[0,1,2,3]],[8,7,48.326,[-1,0,1,2,3,4,5,4],[0,1,2,3,4,5]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[9,8,49.736,[-1,0,1,2,3,4,5,4,7],[0,1,2,3,4,7,8]],[6,4,45.507,[-1,0,1,2,-1,3],[0,1,2]],[8,3,48.326,[-1,-1,-1,1,0,4,2,0],[0,7]],[8,2,48.326,[-1,-1,1,0,2,4,0,5],[0]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]]]},"fixed7":{"tok_s":98.82,"rounds":[[7,3,46.916,[-1,0,0,1,2,-1,4],[0,1]],[7,4,46.916,[-1,0,1,2,3,0,1],[0,1,6]],[7,7,46.916,[-1,0,1,2,3,4,3],[0,1,2,3,4,5]],[7,3,46.916,[-1,-1,0,1,-1,0,-1],[0,2]],[7,2,46.916,[-1,0,-1,0,-1,-1,5],[2]],[7,3,46.916,[-1,0,-1,2,1,4,5],[0,1]],[7,7,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5]],[7,3,46.916,[-1,0,-1,2,0,3,-1],[0,1]],[7,3,46.916,[-1,0,-1,0,0,1,5],[0,3]],[7,3,46.916,[-1,0,1,2,1,4,0],[0,6]],[7,4,46.916,[-1,-1,0,-1,1,2,3],[0,2,5]],[7,3,46.916,[-1,0,1,2,3,4,5],[0,1]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[7,5,46.916,[-1,0,1,2,3,3,5],[0,1,2,3]],[7,2,46.916,[-1,-1,-1,2,-1,0,3],[0]],[7,2,46.916,[-1,0,-1,0,1,4,5],[0]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[7,6,46.916,[-1,0,1,2,3,4,4],[0,1,2,3,4]],[7,6,46.916,[-1,0,1,2,3,4,3],[0,1,2,3,4]],[7,3,46.916,[-1,-1,-1,1,0,-1,2],[0,4]],[7,3,46.916,[-1,0,1,-1,0,2,0],[0,4]],[7,4,46.916,[-1,0,1,1,1,3,-1],[0,1,4]],[7,4,46.916,[-1,0,-1,0,1,2,-1],[0,1,4]],[7,3,46.916,[-1,0,1,2,1,2,3],[0,1]],[7,7,46.916,[-1,0,1,2,3,4,1],[0,1,2,3,4,5]],[7,6,46.916,[-1,0,1,2,3,0,4],[0,1,2,3,4]],[7,7,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5]],[7,3,46.916,[-1,0,-1,0,0,-1,4],[0,3]],[7,5,46.916,[-1,0,1,-1,3,-1,2],[0,1,2,6]],[7,4,46.916,[-1,0,-1,1,2,4,3],[0,1,3]],[7,3,46.916,[-1,0,1,2,3,4,5],[0,1]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[7,4,46.916,[-1,0,1,1,2,4,3],[0,1,3]],[7,3,46.916,[-1,0,1,2,3,2,5],[0,1]],[7,6,46.916,[-1,0,1,0,2,4,2],[0,1,2,4,5]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[7,2,46.916,[-1,0,1,1,2,3,1],[0]],[7,4,46.916,[-1,0,1,2,1,3,-1],[0,1,2]],[7,5,46.916,[-1,0,1,2,0,1,3],[0,1,2,3]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[7,3,46.916,[-1,-1,0,1,0,0,0],[0,2]],[7,4,46.916,[-1,0,-1,1,2,3,5],[0,1,3]],[7,1,46.916,[-1,0,1,2,3,4,5],[]],[7,1,46.916,[-1,-1,0,2,3,1,5],[]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[7,7,46.916,[-1,0,1,2,3,4,0],[0,1,2,3,4,5]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[7,5,46.916,[-1,0,1,2,2,4,3],[0,1,2,3]],[7,2,46.916,[-1,-1,-1,1,0,4,2],[0]],[7,2,46.916,[-1,0,1,2,-1,3,4],[4]],[7,3,46.916,[-1,0,0,1,3,4,5],[0,2]],[7,8,46.916,[-1,0,1,2,3,4,5],[0,1,2,3,4,5,6]],[7,6,46.916,[-1,0,1,2,3,4,2],[0,1,2,3,4]]]},"fixed15":{"tok_s":89.43,"rounds":[[15,6,58.195,[-1,0,0,1,2,-1,4,6,5,3,9,7,1,12,13],[0,1,12,13,14]],[15,8,58.195,[-1,0,1,2,3,4,-1,-1,5,7,9,6,0,-1,4],[0,1,2,3,4,5,8]],[15,4,58.195,[-1,-1,0,1,-1,0,-1,2,1,5,6,2,0,4,3],[0,2,7]],[15,4,58.195,[-1,-1,1,0,3,2,0,6,-1,2,2,9,-1,10,3],[0,6,7]],[15,7,58.195,[-1,0,1,2,3,4,5,4,-1,-1,-1,10,11,12,4],[0,1,2,3,4,5]],[15,4,58.195,[-1,0,-1,2,0,3,-1,6,1,0,-1,1,4,3,5],[0,1,11]],[15,3,58.195,[-1,-1,-1,0,0,0,4,-1,5,3,1,2,9,1,11],[0,3]],[15,6,58.195,[-1,0,1,1,-1,2,4,3,2,1,6,9,-1,12,7],[0,1,3,7,14]],[15,6,58.195,[-1,0,1,2,3,4,5,0,0,7,1,10,0,1,11],[0,1,10,11,14]],[15,8,58.195,[-1,0,1,2,3,4,4,5,5,4,4,5,9,5,6],[0,1,2,3,4,5,13]],[15,4,58.195,[-1,0,0,1,3,2,2,1,2,6,3,7,1,3,2],[0,2,8]],[15,2,58.195,[-1,0,-1,0,1,4,5,6,7,0,2,1,3,0,2],[0]],[15,8,58.195,[-1,0,1,2,3,4,5,-1,0,8,9,10,11,7,12],[0,1,2,3,4,5,6]],[15,6,58.195,[-1,0,1,2,3,4,4,4,4,3,8,3,6,5,7],[0,1,2,3,4]],[15,6,58.195,[-1,0,1,2,3,4,3,5,1,0,6,5,0,8,9],[0,1,2,3,4]],[15,4,58.195,[-1,-1,-1,1,0,-1,2,5,3,4,0,8,9,0,3],[0,4,9]],[15,5,58.195,[-1,0,0,-1,-1,1,1,6,5,3,4,1,2,0,2],[0,1,5,8]],[15,5,58.195,[-1,0,1,-1,2,-1,1,-1,0,7,8,3,3,5,6],[0,1,2,4]],[15,6,58.195,[-1,0,1,2,1,2,3,1,7,3,1,6,8,5,4],[0,1,7,8,12]],[15,3,58.195,[-1,0,1,1,1,2,1,3,4,3,7,8,6,2,7],[0,1]],[15,3,58.195,[-1,0,1,2,3,0,5,4,-1,6,9,10,7,0,11],[0,1]],[15,5,58.195,[-1,0,1,2,3,4,5,2,7,8,9,4,1,2,4],[0,1,2,7]],[15,6,58.195,[-1,0,1,2,3,4,5,4,3,7,8,4,5,4,3],[0,1,2,3,4]],[15,3,58.195,[-1,0,-1,0,0,-1,4,1,-1,0,9,2,6,2,1],[0,3]],[15,5,58.195,[-1,0,1,-1,3,-1,2,-1,2,4,7,5,2,11,1],[0,1,2,6]],[15,6,58.195,[-1,0,-1,1,2,4,3,5,1,4,3,6,10,6,8],[0,1,3,10,12]],[15,8,58.195,[-1,0,1,2,3,4,5,2,4,8,7,10,11,4,13],[0,1,2,3,4,5,6]],[15,5,58.195,[-1,0,1,2,2,3,4,6,3,5,9,7,8,5,7],[0,1,2,4]],[15,5,58.195,[-1,0,1,2,3,2,5,4,4,7,1,1,10,8,6],[0,1,10,12]],[15,3,58.195,[-1,0,1,0,-1,2,5,6,7,4,3,2,2,11,4],[0,3]],[15,8,58.195,[-1,0,1,2,3,4,5,0,7,0,9,0,8,12,10],[0,1,2,3,4,5,6]],[15,4,58.195,[-1,0,1,0,2,3,4,5,6,2,1,7,9,1,11],[0,1,10]],[15,3,58.195,[-1,0,1,2,0,3,1,1,4,5,8,6,7,10,0],[0,1]],[15,5,58.195,[-1,0,1,2,0,1,3,6,7,5,9,10,4,1,0],[0,1,2,3]],[15,8,58.195,[-1,0,1,2,3,4,5,2,7,8,9,2,11,12,13],[0,1,2,3,4,5,6]],[15,3,58.195,[-1,-1,0,1,0,0,0,6,2,7,5,3,3,4,4],[0,2]],[15,4,58.195,[-1,0,-1,1,2,3,5,1,6,8,3,4,2,7,13],[0,1,3]],[15,1,58.195,[-1,0,1,2,3,4,5,4,7,-1,-1,-1,11,9,13],[]],[15,5,58.195,[-1,-1,0,2,3,1,5,6,-1,8,9,10,4,12,7],[8,9,10,11]],[15,8,58.195,[-1,0,1,2,3,4,5,3,3,7,4,8,11,4,9],[0,1,2,3,8,11,12]],[15,5,58.195,[-1,0,1,2,3,4,5,2,7,8,9,7,11,12,2],[0,1,2,14]],[15,8,58.195,[-1,0,1,2,3,4,5,2,7,8,9,1,11,12,13],[0,1,2,3,4,5,6]],[15,8,58.195,[-1,0,1,2,3,4,5,4,7,0,9,10,11,12,13],[0,1,2,3,4,5,6]],[15,8,58.195,[-1,0,1,2,3,4,5,3,7,8,3,10,11,3,13],[0,1,2,3,4,5,6]],[15,4,58.195,[-1,0,1,0,2,2,1,6,7,1,1,3,5,9,8],[0,1,9]],[15,3,58.195,[-1,-1,1,0,0,3,2,5,2,7,1,9,0,6,11],[0,4]],[15,5,58.195,[-1,0,0,1,3,4,5,2,7,6,8,2,11,12,10],[0,2,7,8]],[15,8,58.195,[-1,0,1,2,3,4,5,1,7,8,9,10,5,5,5],[0,1,2,3,4,5,6]],[15,4,58.195,[-1,0,1,2,0,4,3,5,2,6,3,10,0,12,13],[0,1,2]]]}}},"long":{"prompt":"long2","best_fixed":3,"base_ms":53.249,"per_node_ms":14.334,"series":{"adaptive":{"tok_s":28.49,"rounds":[[2,3,81.917,[-1,0],[0,1]],[2,1,81.917,[-1,0],[]],[1,2,67.583,[-1],[0]],[2,3,81.917,[-1,0],[0,1]],[2,3,81.917,[-1,0],[0,1]],[1,1,67.583,[-1],[]],[1,1,67.583,[-1],[]],[1,2,67.583,[-1],[0]],[2,3,81.917,[-1,0],[0,1]],[1,2,67.583,[-1],[0]],[2,3,81.917,[-1,0],[0,1]],[1,1,67.583,[-1],[]],[1,1,67.583,[-1],[]],[1,2,67.583,[-1],[0]],[1,2,67.583,[-1],[0]],[2,3,81.917,[-1,0],[0,1]],[4,5,110.585,[-1,0,1,2],[0,1,2,3]],[2,2,81.917,[-1,-1],[0]],[1,2,67.583,[-1],[0]],[1,2,67.583,[-1],[0]],[1,1,67.583,[-1],[]],[2,2,81.917,[-1,-1],[1]],[2,2,81.917,[-1,0],[0]],[5,1,124.919,[-1,0,1,2,3],[]],[4,1,110.585,[-1,0,1,2],[]],[1,2,67.583,[-1],[0]],[1,1,67.583,[-1],[]],[2,2,81.917,[-1,0],[0]],[1,2,67.583,[-1],[0]],[4,1,110.585,[-1,-1,0,1],[]],[2,1,81.917,[-1,0],[]],[1,2,67.583,[-1],[0]],[1,2,67.583,[-1],[0]],[1,1,67.583,[-1],[]],[1,2,67.583,[-1],[0]],[4,1,110.585,[-1,-1,-1,-1],[]],[2,1,81.917,[-1,-1],[]],[1,1,67.583,[-1],[]],[1,1,67.583,[-1],[]],[1,2,67.583,[-1],[0]],[4,3,110.585,[-1,0,1,2],[0,1]],[2,3,81.917,[-1,0],[0,1]],[3,4,96.251,[-1,0,1],[0,1,2]],[4,2,110.585,[-1,0,1,2],[0]],[3,2,96.251,[-1,0,1],[0]],[1,2,67.583,[-1],[0]],[1,2,67.583,[-1],[0]],[1,2,67.583,[-1],[0]],[3,4,96.251,[-1,0,1],[0,1,2]],[1,2,67.583,[-1],[0]],[3,2,96.251,[-1,0,1],[0]],[2,3,81.917,[-1,0],[0,1]],[1,2,67.583,[-1],[0]],[1,2,67.583,[-1],[0]],[1,1,67.583,[-1],[]],[2,2,81.917,[-1,-1],[0]],[1,2,67.583,[-1],[0]],[2,2,81.917,[-1,-1],[1]],[1,2,67.583,[-1],[0]],[4,3,110.585,[-1,-1,1,0],[0,3]],[1,2,67.583,[-1],[0]],[2,3,81.917,[-1,0],[0,1]],[1,1,67.583,[-1],[]],[1,2,67.583,[-1],[0]],[2,3,81.917,[-1,0],[0,1]],[4,5,110.585,[-1,0,1,2],[0,1,2,3]],[6,7,139.253,[-1,0,1,2,3,4],[0,1,2,3,4,5]],[1,2,67.583,[-1],[0]],[1,1,67.583,[-1],[]],[1,2,67.583,[-1],[0]],[3,2,96.251,[-1,0,-1],[0]],[3,2,96.251,[-1,0,-1],[2]],[1,2,67.583,[-1],[0]],[3,4,96.251,[-1,0,1],[0,1,2]],[1,2,67.583,[-1],[0]],[2,2,81.917,[-1,-1],[0]],[1,1,67.583,[-1],[]],[2,2,81.917,[-1,0],[0]],[1,2,67.583,[-1],[0]],[5,6,124.919,[-1,0,1,2,3],[0,1,2,3,4]],[10,7,196.589,[-1,0,1,2,3,4,-1,6,7,8],[0,1,2,3,4,5]],[1,1,67.583,[-1],[]],[5,6,124.919,[-1,0,1,2,3],[0,1,2,3,4]],[6,1,139.253,[-1,0,1,2,3,4],[]],[6,7,139.253,[-1,0,1,2,3,4],[0,1,2,3,4,5]],[4,5,110.585,[-1,0,1,2],[0,1,2,3]],[2,2,81.917,[-1,0],[0]],[3,4,96.251,[-1,0,1],[0,1,2]],[2,1,81.917,[-1,0],[]],[1,1,67.583,[-1],[]],[2,2,81.917,[-1,-1],[0]],[2,3,81.917,[-1,0],[0,1]],[2,3,81.917,[-1,0],[0,1]],[2,3,81.917,[-1,0],[0,1]],[2,2,81.917,[-1,0],[0]],[1,1,67.583,[-1],[]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,4,96.251,[-1,0,1],[0,1,2]],[1,1,67.583,[-1],[]],[5,5,124.919,[-1,0,1,2,3],[0,1,2,3]],[5,2,124.919,[-1,-1,0,2,1],[0]],[6,7,139.253,[-1,0,1,2,3,4],[0,1,2,3,4,5]],[6,7,139.253,[-1,0,1,2,3,4],[0,1,2,3,4,5]],[6,4,139.253,[-1,0,1,2,3,4],[0,1,2]]]},"fixed3":{"tok_s":25.97,"rounds":[[3,3,96.251,[-1,0,1],[0,1]],[3,1,96.251,[-1,0,1],[]],[3,2,96.251,[-1,0,0],[0]],[3,3,96.251,[-1,0,1],[0,1]],[3,3,96.251,[-1,0,1],[0,1]],[3,2,96.251,[-1,-1,-1],[1]],[3,2,96.251,[-1,0,1],[0]],[3,3,96.251,[-1,0,0],[0,1]],[3,2,96.251,[-1,0,1],[0]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,1,96.251,[-1,0,-1],[]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,3,96.251,[-1,0,-1],[0,1]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,2,96.251,[-1,0,1],[0]],[3,3,96.251,[-1,-1,0],[0,2]],[3,2,96.251,[-1,-1,0],[0]],[3,2,96.251,[-1,-1,-1],[1]],[3,2,96.251,[-1,-1,-1],[0]],[3,2,96.251,[-1,-1,0],[1]],[3,1,96.251,[-1,0,1],[]],[3,2,96.251,[-1,-1,-1],[0]],[3,1,96.251,[-1,0,1],[]],[3,2,96.251,[-1,0,1],[0]],[3,2,96.251,[-1,-1,1],[0]],[3,1,96.251,[-1,-1,0],[]],[3,1,96.251,[-1,0,1],[]],[3,2,96.251,[-1,0,0],[0]],[3,2,96.251,[-1,-1,1],[0]],[3,1,96.251,[-1,-1,-1],[]],[3,2,96.251,[-1,-1,-1],[0]],[3,1,96.251,[-1,-1,-1],[]],[3,1,96.251,[-1,-1,-1],[]],[3,1,96.251,[-1,-1,-1],[]],[3,1,96.251,[-1,0,1],[]],[3,2,96.251,[-1,-1,1],[0]],[3,3,96.251,[-1,0,1],[0,1]],[3,3,96.251,[-1,0,1],[0,1]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,2,96.251,[-1,0,1],[0]],[3,2,96.251,[-1,0,1],[0]],[3,2,96.251,[-1,-1,-1],[0]],[3,3,96.251,[-1,0,0],[0,1]],[3,2,96.251,[-1,-1,0],[1]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,3,96.251,[-1,0,-1],[0,1]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,1,96.251,[-1,0,-1],[]],[3,2,96.251,[-1,-1,0],[0]],[3,2,96.251,[-1,-1,-1],[2]],[3,3,96.251,[-1,0,1],[0,1]],[3,2,96.251,[-1,-1,-1],[1]],[3,2,96.251,[-1,0,0],[0]],[3,2,96.251,[-1,-1,1],[0]],[3,2,96.251,[-1,0,-1],[0]],[3,2,96.251,[-1,0,-1],[2]],[3,3,96.251,[-1,0,1],[0,1]],[3,2,96.251,[-1,-1,-1],[0]],[3,3,96.251,[-1,0,1],[0,1]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,3,96.251,[-1,0,0],[0,2]],[3,3,96.251,[-1,0,0],[0,2]],[3,2,96.251,[-1,0,1],[0]],[3,2,96.251,[-1,0,-1],[2]],[3,2,96.251,[-1,0,0],[0]],[3,3,96.251,[-1,0,0],[0,1]],[3,2,96.251,[-1,-1,0],[0]],[3,3,96.251,[-1,-1,0],[0,2]],[3,2,96.251,[-1,0,1],[0]],[3,3,96.251,[-1,0,0],[0,2]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,1,96.251,[-1,0,1],[]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,3,96.251,[-1,0,1],[0,1]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,3,96.251,[-1,0,1],[0,1]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,3,96.251,[-1,0,-1],[0,1]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,1,96.251,[-1,0,0],[]],[3,1,96.251,[-1,-1,-1],[]],[3,2,96.251,[-1,-1,0],[0]],[3,3,96.251,[-1,0,1],[0,1]],[3,3,96.251,[-1,0,1],[0,1]],[3,3,96.251,[-1,0,-1],[0,1]],[3,2,96.251,[-1,0,1],[0]],[3,1,96.251,[-1,0,-1],[]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,1,96.251,[-1,-1,0],[]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,2,96.251,[-1,0,1],[0]],[3,1,96.251,[-1,0,1],[]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,4,96.251,[-1,0,1],[0,1,2]],[3,2,96.251,[-1,0,1],[0]]]},"fixed15":{"tok_s":14.4,"rounds":[[15,4,268.259,[-1,0,1,2,3,4,1,1,2,7,6,8,11,4,2],[0,1,7]],[15,3,268.259,[-1,0,0,0,-1,3,4,2,5,1,2,1,0,1,2],[0,12]],[15,2,268.259,[-1,0,1,2,0,4,3,-1,-1,7,9,8,11,-1,6],[0]],[15,4,268.259,[-1,0,1,1,1,4,2,3,1,6,2,7,5,2,3],[0,1,3]],[15,3,268.259,[-1,-1,0,-1,1,2,-1,5,1,0,3,1,0,7,4],[3,10]],[15,5,268.259,[-1,0,0,1,1,1,0,3,7,2,0,5,-1,8,1],[0,1,3,7]],[15,5,268.259,[-1,0,1,0,3,1,3,1,2,5,0,-1,11,2,2],[0,1,2,8]],[15,4,268.259,[-1,0,1,0,0,0,3,4,5,8,-1,9,11,-1,6],[0,1,2]],[15,5,268.259,[-1,0,-1,2,1,4,1,1,7,6,3,1,10,11,5],[0,1,6,9]],[15,7,268.259,[-1,0,1,2,3,1,2,4,5,6,8,1,7,1,9],[0,1,2,6,9,14]],[15,3,268.259,[-1,-1,0,0,2,0,3,-1,1,0,-1,1,3,8,2],[0,9]],[15,4,268.259,[-1,-1,0,1,1,1,0,2,0,4,1,5,0,-1,3],[1,4,9]],[15,2,268.259,[-1,0,1,2,3,-1,-1,5,1,6,0,7,11,9,13],[5]],[15,3,268.259,[-1,-1,-1,0,3,1,4,1,6,8,-1,2,7,1,5],[0,3]],[15,3,268.259,[-1,0,1,-1,0,0,1,-1,-1,7,2,0,1,4,1],[0,5]],[15,2,268.259,[-1,-1,0,-1,1,2,4,0,0,1,-1,2,3,8,7],[1]],[15,3,268.259,[-1,0,1,-1,3,2,1,4,-1,1,8,2,1,-1,13],[3,4]],[15,3,268.259,[-1,-1,1,2,-1,0,5,-1,0,3,0,6,7,12,4],[0,8]],[15,3,268.259,[-1,-1,-1,0,-1,2,0,1,2,4,1,1,4,10,1],[0,3]],[15,1,268.259,[-1,-1,-1,0,3,1,5,-1,4,6,2,10,0,4,8],[]],[15,2,268.259,[-1,-1,-1,0,-1,1,1,3,4,0,2,2,0,3,6],[4]],[15,2,268.259,[-1,-1,1,-1,2,3,5,4,6,0,-1,8,10,12,13],[0]],[15,6,268.259,[-1,0,1,2,1,4,5,3,3,-1,6,3,7,1,6],[0,1,4,5,6]],[15,6,268.259,[-1,0,1,2,3,4,2,6,1,-1,9,7,5,5,10],[0,1,2,3,4]],[15,2,268.259,[-1,0,1,2,1,4,3,2,2,0,7,6,5,0,9],[0]],[15,2,268.259,[-1,-1,-1,-1,1,0,2,1,4,3,2,5,1,0,2],[0]],[15,4,268.259,[-1,0,0,0,2,3,3,0,4,6,7,1,-1,8,1],[0,1,11]],[15,5,268.259,[-1,0,1,2,0,4,2,2,3,-1,7,0,2,11,8],[0,1,2,12]],[15,5,268.259,[-1,0,-1,2,1,-1,-1,6,5,1,3,9,4,1,4],[0,1,4,12]],[15,3,268.259,[-1,0,-1,1,-1,-1,2,5,1,3,2,6,7,0,4],[0,1]],[15,2,268.259,[-1,-1,0,0,0,0,-1,2,1,1,4,1,1,3,2],[0]],[15,2,268.259,[-1,-1,-1,-1,0,1,2,2,0,1,4,3,5,6,1],[2]],[15,3,268.259,[-1,0,1,0,0,1,3,1,1,2,-1,10,2,2,0],[0,1]],[15,3,268.259,[-1,-1,-1,-1,0,2,5,4,0,3,1,10,1,1,2],[1,13]],[15,4,268.259,[-1,-1,0,2,0,4,1,6,-1,1,9,-1,1,1,8],[0,2,3]],[15,3,268.259,[-1,-1,-1,0,0,1,-1,2,1,3,4,6,0,5,4],[0,3]],[15,4,268.259,[-1,0,1,0,-1,0,2,0,5,4,-1,9,1,5,2],[0,1,12]],[15,5,268.259,[-1,0,1,2,3,2,4,5,7,6,8,6,2,8,12],[0,1,2,5]],[15,5,268.259,[-1,-1,0,2,1,3,4,1,-1,8,6,3,0,5,6],[0,2,3,5]],[15,8,268.259,[-1,0,1,2,3,4,5,3,3,8,3,10,7,9,7],[0,1,2,3,4,5,6]],[15,1,268.259,[-1,-1,1,-1,0,-1,0,3,2,4,0,7,2,5,6],[]],[15,4,268.259,[-1,0,0,-1,-1,1,2,3,5,6,3,4,4,-1,1],[0,2,6]],[15,4,268.259,[-1,0,-1,1,3,1,2,6,2,8,4,5,4,9,6],[2,6,7]],[15,5,268.259,[-1,0,1,-1,2,-1,-1,2,3,3,8,9,10,5,1],[0,1,2,7]],[15,3,268.259,[-1,0,0,-1,-1,2,1,2,4,2,-1,1,1,4,1],[0,2]],[15,1,268.259,[-1,-1,-1,-1,3,0,1,1,0,0,7,5,2,6,8],[]],[15,4,268.259,[-1,0,1,2,3,1,5,4,6,7,8,0,11,1,10],[0,11,12]],[15,8,268.259,[-1,0,1,2,3,4,5,4,7,4,9,0,11,4,7],[0,1,2,3,4,7,14]],[15,8,268.259,[-1,0,1,2,3,4,5,4,7,4,3,9,4,12,10],[0,1,2,3,4,7,8]],[15,5,268.259,[-1,0,1,2,3,4,5,2,3,8,9,3,11,12,7],[0,1,2,3]],[15,7,268.259,[-1,0,1,2,3,4,5,5,5,5,1,10,11,12,-1],[0,1,2,3,4,5]],[15,7,268.259,[-1,0,1,2,3,4,3,5,3,5,6,8,4,12,10],[0,1,2,3,4,5]],[15,5,268.259,[-1,0,1,2,3,2,4,2,5,7,8,10,6,9,6],[0,1,2,3]],[15,1,268.259,[-1,-1,-1,-1,1,0,2,2,0,1,3,3,4,6,7],[]],[15,2,268.259,[-1,-1,0,1,0,0,0,5,4,6,1,1,1,10,11],[0]],[15,3,268.259,[-1,0,1,1,-1,4,1,2,1,3,-1,2,-1,12,10],[0,1]],[15,4,268.259,[-1,0,1,2,3,4,0,1,0,1,7,5,1,6,9],[0,1,9]],[15,4,268.259,[-1,0,1,0,2,2,3,4,6,3,2,9,2,3,8],[0,1,2]],[15,4,268.259,[-1,0,-1,-1,-1,1,0,3,7,5,2,4,6,3,1],[3,7,8]],[15,3,268.259,[-1,-1,1,-1,-1,1,3,4,0,5,2,0,9,10,0],[0,11]],[15,2,268.259,[-1,0,0,0,0,4,1,1,2,3,3,2,7,12,13],[0]],[15,1,268.259,[-1,-1,0,-1,2,1,4,6,7,0,0,-1,0,5,12],[]],[15,5,268.259,[-1,0,1,2,3,4,5,-1,7,8,9,10,4,12,11],[0,1,2,3]],[15,4,268.259,[-1,-1,0,2,1,3,5,4,-1,0,9,6,11,-1,7],[0,9,10]],[15,8,268.259,[-1,0,1,2,3,4,5,2,7,8,9,0,1,12,13],[0,1,2,3,4,5,6]],[15,8,268.259,[-1,0,1,2,3,4,5,3,7,8,-1,10,11,12,13],[0,1,2,3,4,5,6]]]}}}};
+/* reference-121k.json: public figures of PR #3052 for its 121,022-token reference prompt, default width 15 vs adaptive, decode speed only */
+const LIVE={"note":"Public figures from ashhart/TensorFold#3052 (comment of 2026-12-02 and receipt docs/receipts/xpu-qwen27-lone-tree-width/runs/prompts44). Reference prompt of 121,022 tokens, Intel Arc Pro B70, Qwen3.8-27B GPTQ Int4 + DFlash2, greedy, 256 tokens, fresh server per arm. Default = width 15 (the old default): 14.0 tok/s. Adaptive = two servers of the PR head (28.15 and 30.93 tok/s). Same token_sha256 on all arms. ttft_s is the prefill, from the receipt's request records.","prompts":[{"id":"1","prompt_tokens":121022,"main_decode_tok_s":14.0,"pr_decode_tok_s":28.15,"ratio":2.011,"ttft_s":101.3},{"id":"2","prompt_tokens":121022,"main_decode_tok_s":14.0,"pr_decode_tok_s":30.93,"ratio":2.209,"ttft_s":101.5}],"summary":{"prompts":1,"servers":2,"min_ratio":2.011,"max_ratio":2.209,"mean_ratio":2.11}};
+
+const QS=new URLSearchParams(location.search);
+const CAPTURE=QS.get("capture")==="1", SQUARE=CAPTURE&&QS.get("ar")==="1x1";
+const R=FACTS.regimes, ORDER=["text","code","deep","long"];
+const $=s=>document.querySelector(s);
+let LANG=(QS.get("lang")||(navigator.language||"en")).toLowerCase().startsWith("fr")?"fr":"en";
+if(QS.get("theme"))document.documentElement.dataset.theme=QS.get("theme");
+
+/* ---------- number formatting ---------- */
+const nf=(v,d)=>{const s=Math.abs(v).toFixed(d);return LANG==="fr"?s.replace(".",","):s};
+const num=(v,d)=>(v<0?"−":"")+nf(v,d);
+const sgn=(v,d)=>(v>0?"+":v<0?"−":"")+nf(v,d)+" %";
+const big=n=>String(n).replace(/\B(?=(\d{3})+$)/g,LANG==="fr"?" ":",");
+/* context sizes are read from the regime labels of facts.json ("... (~35 prompt tokens)") */
+const CTXN={};for(const id of ORDER)CTXN[id]=+R[id].label.match(/~([\d,]+)/)[1].replace(/,/g,"");
+const ctx=id=>"~"+big(CTXN[id]);
+
+/* ---------- text ---------- */
+const T={
+en:{
+  kicker:"TensorFold · speculative decoding · Intel Arc Pro B70",
+  h1:"Twice the generation speed on long prompts, <em>without touching a setting.</em>",
+  sub:"Matches the best fixed setting on every kind of context, and beats it by 6 % at 121,000 tokens. Same output tokens.<i>One dynamic server equals the fixed one, as if you restarted it for every type of context.</i>",
+  title:"Twice the generation speed on long prompts, without touching a setting.",
+  lede:"Speculative decoding: each round a small drafter proposes a <b>tree</b> of candidate next tokens; the big model verifies the whole tree in one pass and keeps the longest correct path, plus one token of its own. A wider tree keeps more tokens, but every node slows the pass, and the longer the prompt, the more each node costs. Engines usually set the width once, at server start. <b>TensorFold now picks it every round</b>, from its own measured round times.",
+  fb:"This animation needs WebGL. The measured results are below.",
+  leg_a:"accepted draft token",leg_o:"the model’s own token, one per round",
+  ctxlab:"Prompt",tokens:"tokens",pernode:"per tree node",hint:"drag to orbit",
+  base:b=>`+ ${nf(b,1)} ms per pass`,
+  play:"Pause",paused:"Play",langbtn:"FR",light:"Light",dark:"Dark",
+  name:{text:"Short text",code:"Short code",deep:"Mid-size code",long:"Long code"},
+  lane:(k,w,n)=>k==="adaptive"?"Adaptive":k==="wide"?(n?"Default 15":"Default setting (width 15)"):`Fixed ${w}`,
+  role:{adaptive:"one server, never restarted",best:"restarted with the best width for this context",wide:"today’s default, never restarted"},
+  roleS:{adaptive:"never restarted",best:"restarted",wide:"today’s default"},
+  width:w=>`width ${w}`,
+  done:(n,s)=>`${n} tokens in ${nf(s,3)} s`,
+  doneS:s=>`${nf(s,3)} s`,
+  slow:x=>x<1.06?`<b>real time</b>`:`slowed <b>${x>=10?Math.round(x):nf(x,1)}×</b>`,
+  stack:(n,c)=>`the prompt<br>${c} tokens<br>${n} sheet${n>1?"s":""}`,
+  narr:{
+    code:[d=>`A node costs <b>${nf(d.pn,2)} ms</b> here: almost free. Every server can afford wide trees.`,
+          d=>`Wide trees keep more tokens per pass, and the pass is barely slower.`,
+          d=>`Dead heat on this prompt: <span class="a">${nf(d.a,2)}</span> tok/s adaptive, ${nf(d.b,2)} fixed ${d.bw}, ${nf(d.w,2)} default (15).`],
+    deep:[d=>`A node now costs <b>${nf(d.pn,2)} ms</b>. The fixed server was restarted at width ${d.bw}; the adaptive one hovers around it on its own.`,
+          d=>`The default width 15 starts to drag: each of its passes takes ${nf(d.r15,0)} ms.`,
+          d=>`Level again: <span class="a">${nf(d.a,2)}</span> tok/s adaptive, ${nf(d.b,2)} fixed ${d.bw}. Default (15): ${nf(d.w,2)}.`],
+    long:[d=>`A node costs <b>${nf(d.pn,1)} ms</b>. A 15-node tree takes ${nf(d.r15,0)} ms to verify: watch it grow, node by node.`,
+          d=>`The adaptive server runs 1 or 2 nodes wide on ${d.n12} of ${d.nr} rounds, and only widens when it pays off, within the same request.`,
+          d=>``]},
+  punch:d=>`<div class="pc">≈×${nf(d.x,0)}</div><div class="p1">generation speed vs. the default setting (width 15), one reference prompt</div><div class="p1b">and ${sgn(d.pct,1)} over the best fixed width</div><div class="p2">measured on the reference prompt of ${d.ctx} tokens, two adaptive servers · ×${nf(d.xmin,2)} and ×${nf(d.xmax,2)}<br>${sgn(d.pct,1)} ± ${nf(d.se,1)}: mean of ${d.n} prompts, ahead on ${d.ahead} of ${d.n} · same tokens<span class="l3"><br>this prompt, replayed: ${nf(d.a,2)} vs ${nf(d.w,2)} (default) and ${nf(d.b,2)} (fixed 3) tok/s</span></div><div class="p3">One dynamic server equals the fixed one, as if you restarted it for every type of context.</div>`,
+  brandL:"TensorFold",brandR:"Intel Arc Pro B70 · Qwen3.8-27B · same output tokens in every arm",
+  heronote:d=>`<b>True to the logs:</b> every tree (its nodes, its branching, the accepted path), the tokens kept each round, and the duration of each round, on one clock shared by the three servers. One representative prompt per context, replayed offline (<code>${d.p[0]}</code>, <code>${d.p[1]}</code>, <code>${d.p[2]}</code>); they are not the median prompts, and the short-text regime is not played. Round times are the measured cost line of each context: ${d.line[0]}, ${d.line[1]}, ${d.line[2]}. Time is slowed by the factor shown, more at the start of each act. A coloured brick is an accepted draft token, an ochre brick is the big model’s own token (one per round); a tower is 256 tokens. <b>Drawn freely:</b> where branches go in space, the size and sag of the nodes (heavier means costlier per node), the order of events inside a round (nodes are laid one by one, one per-node cost each, then the fixed part of the pass sweeps up the tree), the flight of tokens, towers, roofs, and the paper stack (one sheet per 640 prompt tokens, at least one). The lanes replay the logged rounds, so the tok/s quoted next to them are for these three prompts in replay; the ≈×${nf(LIVE.summary.mean_ratio,0)} headline and the figures below are measured on live servers (the headline on the reference prompt only).`,
+  line:(b,p)=>`${nf(b,1)} ms + ${nf(p,2)} ms per node`,
+  h_live:"Measured at 121,022 tokens: default setting vs adaptive",
+  livenote:d=>`The default width of 15 (14.0 tok/s) against the adaptive width, on the 121,022-token reference prompt of the pull request. No setting on either side, a fresh server per arm, two adaptive servers, same output tokens on all arms. This is <b>generation (decode) speed</b>: prefill on a prompt this long takes about ${nf(d.t0,0)} s and is the same on both sides, so a whole request is not twice as fast. Generation is ×${nf(d.xmin,2)} and ×${nf(d.xmax,2)} faster. One prompt, not a mean: the other prompts of this length were not measured against the default.`,
+  live_th:["Adaptive server","Prompt tokens","Default (15), tok/s","Adaptive, tok/s","Ratio","Prefill, s"],live_mean:"mean",
+  h_res:"Measured, regime by regime",
+  res_note:"Throughput of the adaptive server against the best fixed width for that context, mean over the prompts of each regime, ± one standard error. On average the two are level below 8,000 tokens, and the adaptive server is ahead at ~121,000.",
+  tile:(m,n)=>`${nf(m.adaptive_tok_s,2)} vs ${nf(m.best_fixed_tok_s,2)} tok/s · ± ${nf(m.stderr_pct,2)}<br>${n} prompts · ahead on ${m.adaptive_ahead}`,
+  tilelab:(id)=>`${T.en.name[id]} · ${ctx(id)} prompt tokens`,
+  bestw:w=>`best fixed width: ${w}`,
+  h_spread:"Prompt by prompt",
+  spread_intro:"Each dot is one prompt: measured adaptive throughput against the best fixed width of its regime (filled = adaptive ahead). The diamond is the mean, the bar ± one standard error.",
+  srow_l:(id)=>`<b>${T.en.name[id]}</b>${ctx(id)} tokens · ${R[id].prompts} prompts`,
+  srow_r:(m,n)=>`<b>mean ${sgn(m.adaptive_vs_best_fixed_pct,2)}</b>± ${nf(m.stderr_pct,2)} std. error<br>ahead on ${m.adaptive_ahead} of ${n}`,
+  bestfixed:"best fixed",
+  spreadnote:d=>`Below 8,000 prompt tokens the two are level on average, not on every prompt: individual prompts range from ${sgn(d.smin,2)} to ${sgn(d.smax,2)}, and the three means sit within one standard error of zero. At ~121,000 tokens every prompt is ahead, from ${sgn(d.lmin,2)} to ${sgn(d.lmax,2)}, because there the width also adapts inside a single request.`,
+  h_chart:"No single fixed width is good everywhere",
+  chart_intro:"Throughput for every fixed width from 1 to 15, with the best fixed width of each regime set to 100 (filled dot). The vermillion line is the adaptive server.",
+  xaxis:"fixed tree width",adaptive:"adaptive",
+  chartnote:d=>`The fairest single setting is width ${d.bw}, and it still gives up ${sgn(d.bv,1)} in its worst regime. At ~121,000 tokens, width 15 runs at ${nf(d.l15,2)} tok/s against ${nf(d.la,2)} for adaptive. These curves come from an exact offline replay of logged rounds, without prefill or serving overhead: read them for the shape across widths; the percentages above are measured on live servers.`,
+  same:"<b>Same tokens.</b> The width changes how fast tokens arrive, never which tokens: with greedy decoding, the hash of the 256 output tokens is identical on every arm and every prompt.",
+  setup:d=>`Setup: Intel Arc Pro B70, Qwen3.8-27B (GPTQ Int4) with a DFlash2 drafter, greedy decoding, 256 tokens per request, a fresh server for every arm. Prompts per regime: ${d}. TensorFold is an open-source LLM inference engine.`,
+  article:"Read the article →"},
+fr:{
+  kicker:"TensorFold · décodage spéculatif · Intel Arc Pro B70",
+  h1:"Deux fois plus rapide en génération sur les longs prompts, <em>sans toucher à un réglage.</em>",
+  sub:"À égalité avec le meilleur réglage fixe sur chaque type de contexte et 6 % devant à 121 000 jetons. Mêmes jetons en sortie.<i>Un serveur dynamique égale le serveur fixe, comme si on le redémarrait pour chaque type de contexte.</i>",
+  title:"Deux fois plus rapide en génération sur les longs prompts, sans toucher à un réglage.",
+  lede:"Décodage spéculatif : à chaque tour, un petit modèle brouillon propose un <b>arbre</b> de jetons candidats ; le grand modèle vérifie tout l’arbre en une passe et garde le plus long chemin correct, plus son propre jeton. Un arbre plus large garde plus de jetons, mais chaque nœud ralentit la passe, et d’autant plus que le prompt est long. D’ordinaire, la largeur se règle une fois, au démarrage du serveur. <b>TensorFold la choisit désormais à chaque tour</b>, d’après les temps de tour qu’il mesure lui-même.",
+  fb:"Cette animation demande WebGL. Les résultats mesurés sont ci-dessous.",
+  leg_a:"jeton brouillon accepté",leg_o:"jeton du grand modèle, un par tour",
+  ctxlab:"Prompt",tokens:"jetons",pernode:"par nœud de l’arbre",hint:"glisser pour tourner",
+  base:b=>`+ ${nf(b,1)} ms par passe`,
+  play:"Pause",paused:"Lecture",langbtn:"EN",light:"Clair",dark:"Sombre",
+  name:{text:"Texte court",code:"Code court",deep:"Code moyen",long:"Code long"},
+  lane:(k,w,n)=>k==="adaptive"?"Adaptatif":k==="wide"?(n?"Défaut 15":"Réglage par défaut (largeur 15)"):`Fixe ${w}`,
+  role:{adaptive:"un seul serveur, jamais redémarré",best:"redémarré avec la meilleure largeur pour ce contexte",wide:"le défaut actuel, jamais redémarré"},
+  roleS:{adaptive:"jamais redémarré",best:"redémarré",wide:"défaut actuel"},
+  width:w=>`largeur ${w}`,
+  done:(n,s)=>`${n} jetons en ${nf(s,3)} s`,
+  doneS:s=>`${nf(s,3)} s`,
+  slow:x=>x<1.06?`<b>temps réel</b>`:`ralenti <b>${x>=10?Math.round(x):nf(x,1)}×</b>`,
+  stack:(n,c)=>`le prompt<br>${c} jetons<br>${n} feuille${n>1?"s":""}`,
+  narr:{
+    code:[d=>`Ici un nœud coûte <b>${nf(d.pn,2)} ms</b> : presque rien. Tous les serveurs peuvent se permettre des arbres larges.`,
+          d=>`Un arbre large garde plus de jetons par passe, et la passe ralentit à peine.`,
+          d=>`Égalité sur ce prompt : <span class="a">${nf(d.a,2)}</span> jetons/s en adaptatif, ${nf(d.b,2)} en fixe ${d.bw}, ${nf(d.w,2)} par défaut (15).`],
+    deep:[d=>`Un nœud coûte maintenant <b>${nf(d.pn,2)} ms</b>. Le serveur fixe a été redémarré en largeur ${d.bw} ; l’adaptatif oscille autour tout seul.`,
+          d=>`La largeur 15 par défaut commence à peser : chacune de ses passes prend ${nf(d.r15,0)} ms.`,
+          d=>`Encore à égalité : <span class="a">${nf(d.a,2)}</span> jetons/s en adaptatif, ${nf(d.b,2)} en fixe ${d.bw}. Défaut (15) : ${nf(d.w,2)}.`],
+    long:[d=>`Un nœud coûte <b>${nf(d.pn,1)} ms</b>. Un arbre de 15 nœuds demande ${nf(d.r15,0)} ms de vérification : regardez-le pousser, nœud après nœud.`,
+          d=>`L’adaptatif tourne en largeur 1 ou 2 sur ${d.n12} tours sur ${d.nr}, et n’élargit que si c’est rentable, dans la même requête.`,
+          d=>``]},
+  punch:d=>`<div class="pc">≈×${nf(d.x,0)}</div><div class="p1">en vitesse de génération face au réglage par défaut (largeur 15), un prompt de référence</div><div class="p1b">et ${sgn(d.pct,1)} sur la meilleure largeur fixe</div><div class="p2">mesuré sur le prompt de référence de ${d.ctx} jetons, deux serveurs adaptatifs · ×${nf(d.xmin,2)} et ×${nf(d.xmax,2)}<br>${sgn(d.pct,1)} ± ${nf(d.se,1)} : moyenne de ${d.n} prompts, devant sur ${d.ahead} sur ${d.n} · mêmes jetons<span class="l3"><br>ce prompt, rejoué : ${nf(d.a,2)} contre ${nf(d.w,2)} (défaut) et ${nf(d.b,2)} (fixe 3) jetons/s</span></div><div class="p3">Un serveur dynamique égale le serveur fixe, comme si on le redémarrait pour chaque type de contexte.</div>`,
+  brandL:"TensorFold",brandR:"Intel Arc Pro B70 · Qwen3.8-27B · mêmes jetons de sortie dans chaque bras",
+  heronote:d=>`<b>Fidèle aux journaux :</b> chaque arbre (ses nœuds, ses branches, le chemin accepté), les jetons gardés à chaque tour et la durée de chaque tour, sur une horloge commune aux trois serveurs. Un prompt représentatif par contexte, rejoué hors ligne (<code>${d.p[0]}</code>, <code>${d.p[1]}</code>, <code>${d.p[2]}</code>) ; ce ne sont pas les prompts médians, et le régime « texte court » n’est pas joué. Les temps de tour sont la droite de coût mesurée de chaque contexte : ${d.line[0]}, ${d.line[1]}, ${d.line[2]}. Le temps est ralenti du facteur affiché, davantage au début de chaque acte. Une brique colorée est un jeton brouillon accepté, une brique ocre est le jeton du grand modèle (un par tour) ; une tour fait 256 jetons. <b>Dessiné librement :</b> la place des branches dans l’espace, la taille et l’affaissement des nœuds (plus lourd veut dire plus coûteux par nœud), l’ordre des événements dans un tour (les nœuds sont posés un à un, un coût par nœud chacun, puis la part fixe de la passe remonte l’arbre), le vol des jetons, les tours, les toits et la pile de papier (une feuille pour 640 jetons de prompt, au moins une). Les couloirs rejouent les tours journalisés : les jetons/s cités à côté valent donc pour ces trois prompts rejoués ; le ≈×${nf(LIVE.summary.mean_ratio,0)} du titre et les chiffres ci-dessous sont mesurés sur des serveurs réels (le titre sur le seul prompt de référence).`,
+  line:(b,p)=>`${nf(b,1)} ms + ${nf(p,2)} ms par nœud`,
+  h_live:"Mesure à 121 022 jetons : réglage par défaut contre adaptatif",
+  livenote:d=>`La largeur 15 par défaut (14,0 jetons/s) face à la largeur adaptative, sur le prompt de référence de 121 022 jetons de la pull request. Aucun réglage d’un côté ni de l’autre, un serveur neuf par bras, deux serveurs adaptatifs, mêmes jetons de sortie dans tous les bras. On parle ici de <b>vitesse de génération (décodage)</b> : le prefill d’un prompt de cette taille prend environ ${nf(d.t0,0)} s, autant des deux côtés, donc une requête entière n’est pas deux fois plus rapide. La génération est ×${nf(d.xmin,2)} et ×${nf(d.xmax,2)} plus rapide. Un seul prompt, pas une moyenne : les autres prompts de cette taille n’ont pas été mesurés face au réglage par défaut.`,
+  live_th:["Serveur adaptatif","Jetons de prompt","Défaut (15), jetons/s","Adaptatif, jetons/s","Rapport","Prefill, s"],live_mean:"moyenne",
+  h_res:"Mesuré, régime par régime",
+  res_note:"Débit du serveur adaptatif face à la meilleure largeur fixe pour ce contexte, moyenne sur les prompts de chaque régime, ± une erreur type. En moyenne, égalité sous 8 000 jetons et avance à ~121 000.",
+  tile:(m,n)=>`${nf(m.adaptive_tok_s,2)} contre ${nf(m.best_fixed_tok_s,2)} jetons/s · ± ${nf(m.stderr_pct,2)}<br>${n} prompts · devant sur ${m.adaptive_ahead}`,
+  tilelab:(id)=>`${T.fr.name[id]} · ${ctx(id)} jetons de prompt`,
+  bestw:w=>`meilleure largeur fixe : ${w}`,
+  h_spread:"Prompt par prompt",
+  spread_intro:"Chaque point est un prompt : débit adaptatif mesuré face à la meilleure largeur fixe de son régime (plein = adaptatif devant). Le losange est la moyenne, la barre ± une erreur type.",
+  srow_l:(id)=>`<b>${T.fr.name[id]}</b>${ctx(id)} jetons · ${R[id].prompts} prompts`,
+  srow_r:(m,n)=>`<b>moyenne ${sgn(m.adaptive_vs_best_fixed_pct,2)}</b>± ${nf(m.stderr_pct,2)} erreur type<br>devant sur ${m.adaptive_ahead} sur ${n}`,
+  bestfixed:"meilleur fixe",
+  spreadnote:d=>`Sous 8 000 jetons de prompt, c’est l’égalité en moyenne, pas sur chaque prompt : les prompts vont de ${sgn(d.smin,2)} à ${sgn(d.smax,2)} et les trois moyennes sont à moins d’une erreur type de zéro. À ~121 000 jetons, tous les prompts sont devant, de ${sgn(d.lmin,2)} à ${sgn(d.lmax,2)}, parce que la largeur s’adapte aussi dans une même requête.`,
+  h_chart:"Aucune largeur fixe n’est bonne partout",
+  chart_intro:"Débit pour chaque largeur fixe de 1 à 15, la meilleure largeur fixe de chaque régime valant 100 (point plein). La ligne vermillon est le serveur adaptatif.",
+  xaxis:"largeur d’arbre fixe",adaptive:"adaptatif",
+  chartnote:d=>`Le réglage unique le plus équitable est la largeur ${d.bw} et il cède encore ${sgn(d.bv,1)} dans son pire régime. À ~121 000 jetons, la largeur 15 tourne à ${nf(d.l15,2)} jetons/s contre ${nf(d.la,2)} pour l’adaptatif. Ces courbes viennent d’un rejeu hors ligne exact des tours journalisés, sans prefill ni surcoût de service : lisez-y la forme selon la largeur ; les pourcentages plus haut sont mesurés sur des serveurs réels.`,
+  same:"<b>Mêmes jetons.</b> La largeur change la vitesse d’arrivée des jetons, jamais les jetons : en décodage glouton, l’empreinte des 256 jetons de sortie est identique dans chaque bras et pour chaque prompt.",
+  setup:d=>`Montage : Intel Arc Pro B70, Qwen3.8-27B (GPTQ Int4) avec un brouillon DFlash2, décodage glouton, 256 jetons par requête, un serveur neuf pour chaque bras. Prompts par régime : ${d}. TensorFold est un moteur d’inférence LLM open source.`,
+  article:"Lire l’article →"}
+};
+const tr=k=>T[LANG][k];
+
+/* ---------- derived values (arithmetic on FACTS only) ---------- */
+const N={};
+for(const id of ORDER){const rp=R[id].replay_tok_s_by_fixed_width,best=Math.max(...Object.values(rp));
+  N[id]={fixed:Array.from({length:15},(_,i)=>100*rp[i+1]/best),adapt:100*R[id].replay_adaptive_tok_s/best}}
+
+function renderStatic(){
+  document.documentElement.lang=LANG;
+  document.querySelectorAll("[data-t]").forEach(e=>{e.innerHTML=tr(e.dataset.t)});
+  const art=document.getElementById("article"); if(art) art.href=(LANG==="fr"?"/fr":"")+"/blog/tensorfold-adaptive-tree-width/";
+  $("#lang").textContent=tr("langbtn");
+  const dark=(document.documentElement.dataset.theme||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"))==="dark";
+  $("#theme").textContent=tr(dark?"light":"dark");
+  /* live table */
+  {const S=LIVE.summary,tt=LIVE.prompts.map(p=>p.ttft_s);
+   $("#livenote").innerHTML=tr("livenote")({xmin:S.min_ratio,xmax:S.max_ratio,t0:Math.min(...tt)});
+   $("#livetbl").innerHTML=`<table><thead><tr>${tr("live_th").map(h=>`<th>${h}</th>`).join("")}</tr></thead><tbody>`+LIVE.prompts.map(p=>`<tr><td>${p.id}</td><td>${big(p.prompt_tokens)}</td><td>${nf(p.main_decode_tok_s,1)}</td><td>${nf(p.pr_decode_tok_s,2)}</td><td class="x">×${nf(p.ratio,2)}</td><td>${nf(p.ttft_s,1)}</td></tr>`).join("")+`</tbody></table>`}
+  /* tiles */
+  $("#tiles").innerHTML=ORDER.map(id=>{const m=R[id].measured;
+    return `<div class="tile${id==="long"?" win":""}"><div class="lab">${tr("tilelab")(id)}</div><div class="big">${sgn(m.adaptive_vs_best_fixed_pct,2)}</div><div class="sub">${tr("tile")(m,R[id].prompts)}<br>${tr("bestw")(R[id].best_fixed_width)}</div></div>`}).join("");
+  /* per-prompt strips */
+  const SX0=-8,SX1=12,W=innerWidth<760?330:560,H=62,pl=10,pr=10,x=v=>pl+(v-SX0)/(SX1-SX0)*(W-pl-pr),rr=4.6;
+  $("#strips").innerHTML=ORDER.map(id=>{const m=R[id].measured,pts=Object.entries(m.per_prompt_pct).sort((a,b)=>a[1]-b[1]),placed=[];
+    let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${tr("name")[id]}"><title>${pts.map(([k,v])=>k+" "+sgn(v,2)).join(", ")}</title>`;
+    for(const t of [-5,5,10])s+=`<line class="grid" x1="${x(t)}" x2="${x(t)}" y1="4" y2="${H-16}"/><text x="${x(t)}" y="${H-3}" text-anchor="middle">${sgn(t,0)}</text>`;
+    s+=`<line class="zero" x1="${x(0)}" x2="${x(0)}" y1="1" y2="${H-16}"/><text class="strong" x="${x(0)}" y="${H-3}" text-anchor="middle">${tr("bestfixed")}</text>`;
+    for(const [k,v] of pts){let lvl=0;const px=x(v);
+      for(const off of [0,-1,1,-2,2]){if(!placed.some(p=>p.off===off&&Math.abs(p.px-px)<2*rr+1)){lvl=off;break}}
+      placed.push({px,off:lvl});s+=`<circle class="pd${v>0?" up":""}" cx="${px.toFixed(1)}" cy="${20+lvl*(2*rr+1)*0.5}" r="${rr}"/>`}
+    const mx=x(m.adaptive_vs_best_fixed_pct),my=H-23;
+    s+=`<line class="se" x1="${x(m.adaptive_vs_best_fixed_pct-m.stderr_pct)}" x2="${x(m.adaptive_vs_best_fixed_pct+m.stderr_pct)}" y1="${my}" y2="${my}"/><path class="mean" d="M${mx} ${my-5}L${mx+5} ${my}L${mx} ${my+5}L${mx-5} ${my}Z"/></svg>`;
+    return `<div class="srow"><div class="l">${tr("srow_l")(id)}</div><div class="s">${s}</div><div class="r">${tr("srow_r")(m,R[id].prompts)}</div></div>`}).join("");
+  const small=["text","code","deep"].flatMap(id=>Object.values(R[id].measured.per_prompt_pct)),lg=Object.values(R.long.measured.per_prompt_pct);
+  $("#spreadnote").innerHTML=tr("spreadnote")({smin:Math.min(...small),smax:Math.max(...small),lmin:Math.min(...lg),lmax:Math.max(...lg)});
+  /* key chart */
+  const CW=300,CH=200,ML=30,MR=10,MT=14,MB=34,Y0=30,Y1=112,cx=w=>ML+(w-1)/14*(CW-ML-MR),cy=v=>MT+(Y1-v)/(Y1-Y0)*(CH-MT-MB);
+  $("#panels").innerHTML=ORDER.map(id=>{const n=N[id],bi=n.fixed.indexOf(Math.max(...n.fixed));
+    let s=`<svg viewBox="0 0 ${CW} ${CH}" role="img" aria-label="${tr("name")[id]}: ${tr("adaptive")} ${nf(n.adapt,1)}">`;
+    for(const g of [40,60,80])s+=`<line class="grid" x1="${ML}" x2="${CW-MR}" y1="${cy(g)}" y2="${cy(g)}"/><text x="${ML-5}" y="${cy(g)+4}" text-anchor="end">${g}</text>`;
+    s+=`<line class="g100" x1="${ML}" x2="${CW-MR}" y1="${cy(100)}" y2="${cy(100)}"/><text x="${ML-5}" y="${cy(100)+4}" text-anchor="end">100</text>`;
+    for(const t of [1,3,5,7,9,11,13,15])s+=`<text x="${cx(t)}" y="${CH-MB+13}" text-anchor="middle">${t}</text>`;
+    s+=`<text x="${(ML+CW-MR)/2}" y="${CH-4}" text-anchor="middle">${tr("xaxis")}</text>`;
+    s+=`<path class="fx" d="${n.fixed.map((v,i)=>(i?"L":"M")+cx(i+1).toFixed(1)+" "+cy(v).toFixed(1)).join("")}"/>`;
+    s+=n.fixed.map((v,i)=>`<circle class="fxd${i===bi?" fxb":""}" cx="${cx(i+1).toFixed(1)}" cy="${cy(v).toFixed(1)}" r="${i===bi?4:2.6}"/>`).join("");
+    s+=`<line class="ad" x1="${ML}" x2="${CW-MR}" y1="${cy(n.adapt)}" y2="${cy(n.adapt)}"/>`;
+    const left=n.fixed[0]<n.fixed[14];
+    s+=`<text class="adt" x="${left?ML+4:CW-MR-4}" y="${cy(n.adapt)-6}" text-anchor="${left?"start":"end"}">${tr("adaptive")} ${nf(n.adapt,1)}</text></svg>`;
+    return `<div class="panel"><h3>${tr("name")[id]} · ${ctx(id)}</h3><div class="ps">${tr("bestw")(R[id].best_fixed_width)}</div>${s}</div>`}).join("");
+  let bw=1,bv=-1e9;for(let w=1;w<=15;w++){const m=Math.min(...ORDER.map(id=>N[id].fixed[w-1]-100));if(m>bv){bv=m;bw=w}}
+  $("#chartnote").innerHTML=tr("chartnote")({bw,bv,l15:R.long.replay_tok_s_by_fixed_width[15],la:R.long.replay_adaptive_tok_s});
+  $("#same").innerHTML=tr("same");
+  $("#setup").innerHTML=tr("setup")(ORDER.map(id=>R[id].prompts+" ("+tr("name")[id].toLowerCase()+")").join(", "));
+  $("#heronote").innerHTML=tr("heronote")({p:["code","deep","long"].map(id=>TRAJ[id].prompt),line:["code","deep","long"].map(id=>tr("line")(TRAJ[id].base_ms,TRAJ[id].per_node_ms))});
+}
+let onLang=()=>{},onTheme=()=>{};
+$("#lang").addEventListener("click",()=>{LANG=LANG==="fr"?"en":"fr";renderStatic();onLang()});
+$("#theme").addEventListener("click",()=>{
+  const cur=document.documentElement.dataset.theme||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
+  document.documentElement.dataset.theme=cur==="light"?"dark":"light";renderStatic();onTheme()});
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{renderStatic();onTheme()});
+if(CAPTURE)document.body.classList.add("capture");
+if(SQUARE)document.body.classList.add("sq");
+renderStatic();
+{let wide=innerWidth>=760;addEventListener("resize",()=>{if((innerWidth>=760)!==wide){wide=!wide;renderStatic()}})}
+
+/* ================= hero: three towers, one clock =================
+   Stateless: the whole picture is a pure function of the loop time tg (seconds on screen).
+   Each act replays the logged rounds of one prompt for three servers on one shared clock. */
+(function(){
+const stage=$("#stage"),canvas=$("#gl");
+if(!window.THREE){$("#fb").hidden=false;return}
+const V3=THREE.Vector3,QT=THREE.Quaternion,M4=THREE.Matrix4,CO=THREE.Color;
+const cl=(x,a=0,b=1)=>x<a?a:x>b?b:x,lerp=(a,b,t)=>a+(b-a)*t,sst=(a,b,x)=>{x=cl((x-a)/(b-a));return x*x*(3-2*x)};
+const eob=t=>{const c1=1.70158,c3=c1+1;return 1+c3*Math.pow(t-1,3)+c1*Math.pow(t-1,2)};
+const eio=t=>t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2;
+const bounce=t=>{const n=7.5625,d=2.75;if(t<1/d)return n*t*t;if(t<2/d)return n*(t-=1.5/d)*t+.75;if(t<2.5/d)return n*(t-=2.25/d)*t+.9375;return n*(t-=2.625/d)*t+.984375};
+const rng=seed=>{let a=seed>>>0;return()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}};
+const hash=n=>{const x=Math.sin(n*127.1+311.7)*43758.5453;return x-Math.floor(x)};
+
+/* ---------- geometry constants (drawn freely) ---------- */
+const LX=[-3.1,0,3.1],PL_H=0.12,TW_R=0.95,NB=16,RING_H=0.18,BRICK=[0.335,0.162,0.25],MAST=0.45,FLY=0.36,TREE_H=2.75;
+const SHEET_TOK=640,SHEET_T=0.02,SHEET_P=[5.5,-1.3],CAM_X=0.62;
+const UP=new V3(0,1,0);
+
+/* ---------- acts: time warp and precomputed rounds ---------- */
+const ACT_DEF=[{id:"code",ta:3.0,tb:4.0,D:7.5,H:1.5,s0:50},{id:"deep",ta:3.0,tb:4.0,D:8.5,H:1.5,s0:62},{id:"long",ta:3.0,tb:4.2,D:15.5,H:4.6,s0:115}];
+const TRANS=1.8;
+function layout(Rd,g,rad,seed){
+  const w=Rd.w,ch=Array.from({length:w+1},()=>[]);Rd.par.forEach((p,i)=>ch[p<0?w:p].push(i));
+  const pos=new Array(w),dep=new Array(w),rnd=rng(seed*2654435761+97);let maxD=0;
+  const seg=Math.max(0.5,2.7*rad);
+  (function kids(list,P,Dv,d,phi){const n=list.length;if(!n)return;const phi0=n===1?phi+2.4:rnd()*6.2832;
+    const a=new V3().crossVectors(Dv,Math.abs(Dv.y)<0.9?UP:new V3(1,0,0)).normalize(),b=new V3().crossVectors(Dv,a).normalize();
+    list.forEach((i,j)=>{const tilt=n===1?0.36:(j===0?0.34:(d===0?0.74:0.66)),ph=phi0+j*6.2832/n;
+      const v=Dv.clone().multiplyScalar(Math.cos(tilt)).addScaledVector(a,Math.sin(tilt)*Math.cos(ph)).addScaledVector(b,Math.sin(tilt)*Math.sin(ph));
+      v.y+=0.22;v.normalize();const len=seg*Math.pow(0.95,d)*(n===1?1:0.9+0.2*rnd());
+      pos[i]=P.clone().addScaledVector(v,len);dep[i]=d;if(d>maxD)maxD=d;kids(ch[i],pos[i],v,d+1,ph)})})(ch[w],new V3(0,0,0),UP.clone(),0,rnd()*6.2832);
+  /* heavy nodes: the tree squats and sags */
+  let top=0;for(const p of pos){const r2=p.x*p.x+p.z*p.z;p.x*=1+0.3*g;p.z*=1+0.3*g;p.y=Math.max(rad*0.9,p.y*(1-0.22*g)-0.09*g*r2);if(p.y>top)top=p.y}
+  if(top>TREE_H){const k=TREE_H/top;for(const p of pos)p.multiplyScalar(k)}
+  Rd.pos=pos;Rd.dep=dep;Rd.maxD=maxD;Rd.accIdx=new Array(w).fill(-1);Rd.acc.forEach((n,j)=>{Rd.accIdx[n]=j});
+}
+function buildAct(def,ai){
+  const rg=TRAJ[def.id],pn=rg.per_node_ms,base=rg.base_ms,A=Object.assign({},def,{pn,base,rg,ai});
+  A.rad=0.085*Math.pow(pn/0.4,0.28);A.g=cl(Math.log(pn/0.4)/Math.log(36));
+  A.sheets=Math.max(1,Math.round(CTXN[def.id]/SHEET_TOK));
+  const defs=[["wide","fixed15"],["adaptive","adaptive"],["best","fixed"+rg.best_fixed]];
+  A.lanes=defs.map(([kind,key],li)=>{const S=rg.series[key];let t=0,n=0;
+    const rounds=S.rounds.map(([w,k,ms,par,acc],ri)=>{const Rd={w,k,ms,par,acc,t0:t,t1:t+ms,n0:n,ri};t+=ms;n+=k;layout(Rd,A.g,A.rad,ri*7+li*131+ai*977+1);return Rd});
+    return{kind,key,li,x:LX[li],rounds,fin:t,total:n,tok_s:S.tok_s,width:kind==="adaptive"?0:+key.slice(5)}});
+  const fa=A.lanes[1].fin,fb=A.lanes[2].fin,fw=A.lanes[0].fin,m=Math.max(fa,fb);
+  A.Tend=fw<=1.15*m?Math.max(m,fw):m;A.maxFin=Math.max(fa,fb,fw);
+  const{ta,tb,D,s0}=def;A.s1=(A.Tend-s0*ta-s0*(tb-ta)/2)/((tb-ta)/2+D-tb);
+  A.speed=tau=>tau<=ta?s0:tau>=tb?A.s1:s0+(A.s1-s0)*sst(ta,tb,tau);
+  A.clockAt=tau=>{if(tau<=ta)return s0*tau;const cb=s0*ta+(tb-ta)*(s0+A.s1)/2;if(tau>=tb)return cb+A.s1*(tau-tb);const x=(tau-ta)/(tb-ta);return s0*ta+(tb-ta)*(s0*x+(A.s1-s0)*(x*x*x-x*x*x*x/2))};
+  const inv=c=>{let lo=0,hi=D+def.H+400;for(let i=0;i<44;i++){const m=(lo+hi)/2;if(A.clockAt(m)<c)lo=m;else hi=m}return hi};
+  for(const ln of A.lanes){ln.L=new Float32Array(ln.total);ln.F=new Float32Array(ln.total);ln.tr=new Uint16Array(ln.total);let prev=-1;
+    for(const Rd of ln.rounds){Rd.s0=inv(Rd.t0);Rd.s1=inv(Rd.t1);Rd.sb=inv(Rd.t0+Rd.w*pn);Rd.sn=[];for(let i=0;i<Rd.w;i++)Rd.sn.push(inv(Rd.t0+i*pn));Rd.sn.push(Rd.sb);
+      const stag=Math.min(0.05,0.7*(Rd.s1-Rd.s0)/Rd.k);
+      for(let j=0;j<Rd.k;j++){const n=Rd.n0+j;let L=Rd.s1+FLY+j*stag;if(L<prev+0.004)L=prev+0.004;prev=L;ln.L[n]=L;ln.F[n]=L-FLY;ln.tr[n]=Rd.ri}}
+    ln.sFin=ln.L[ln.total-1]}
+  A.sEnd=Math.max(A.lanes[1].sFin,A.lanes[2].sFin);
+  const ad=A.lanes[1].rounds;
+  A.d={pn,bw:rg.best_fixed,a:A.lanes[1].tok_s,b:A.lanes[2].tok_s,w:A.lanes[0].tok_s,r15:base+pn*15,n12:ad.filter(r=>r.w<=2).length,nr:ad.length};
+  return A}
+const acts=ACT_DEF.map(buildAct),starts=[];let LOOP=0;
+for(const A of acts){starts.push(LOOP);LOOP+=A.D+A.H+TRANS}
+const locate=tg=>{let a=0;while(a<acts.length-1&&tg>=starts[a+1])a++;const A=acts[a],loc=tg-starts[a],pl=A.D+A.H;return{a,A,tau:Math.min(loc,pl),x:Math.max(0,loc-pl)}};
+
+/* ---------- renderer ---------- */
+let renderer;
+try{renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:false,powerPreference:"high-performance"})}catch(e){$("#fb").hidden=false;canvas.style.display="none";$("#hud").style.display="none";return}
+renderer.autoClear=false;renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(27,1,1,160);
+const PAL={
+  light:{bg:0xf3f0e8,surface:0xe4dfd0,ink:0x17171a,line:0xcfc9ba,accent:0xc2410c,ochre:0xc9973a,best:0x2d2d32,wide:0x97927f,sheet:0xfcfaf4,rej:0xc4bdab,hatch:0x17171a,hs:0.5,outline:0x17171a,glow:0xe8590c,vig:0x3a2f1c,va:0.16,mast:0x17171a},
+  dark:{bg:0x151513,surface:0x26261f,ink:0xecebe6,line:0x34332e,accent:0xf07a3e,ochre:0xd9a94a,best:0xe9e7df,wide:0x7a776d,sheet:0xd6d1c2,rej:0x4c4a43,hatch:0x040403,hs:0.6,outline:0x040403,glow:0xffa25e,vig:0x000000,va:0.34,mast:0xa19f97}};
+const P={};let dark=false;
+const U={uHatch:{value:new CO()},uPaper:{value:new CO()},uLine:{value:new CO()},uPx:{value:1},uHs:{value:.5}};
+const HATCH=`
+ float lum=dot(gl_FragColor.rgb,vec3(.299,.587,.114));
+ float ref=dot(diffuseColor.rgb,vec3(.299,.587,.114))+.03;
+ float L=lum/ref;
+ vec2 hq=gl_FragCoord.xy/uPx;
+ float a1=abs(fract((hq.x+hq.y)*.135)-.5)*2.;
+ float a2=abs(fract((hq.x-hq.y)*.135+.37)-.5)*2.;`;
+const FRAG_OBJ=`{${HATCH}
+ float d1=smoothstep(.98,.62,L),d2=smoothstep(.64,.44,L);
+ float c1=(1.-smoothstep(d1*.44-.11,d1*.44+.11,a1))*smoothstep(0.,.2,d1);
+ float c2=(1.-smoothstep(d2*.4-.11,d2*.4+.11,a2))*smoothstep(0.,.2,d2);
+ vec3 flat_=mix(diffuseColor.rgb,gl_FragColor.rgb,.5);
+ gl_FragColor.rgb=mix(flat_,uHatch,max(c1,c2)*uHs);}`;
+const FRAG_GROUND=`{${HATCH}
+ float sh=smoothstep(.97,.72,L);
+ float c1=(1.-smoothstep(sh*.5-.11,sh*.5+.11,a1))*smoothstep(0.,.25,sh);
+ float c2=(1.-smoothstep(sh*.3-.11,sh*.3+.11,a2))*smoothstep(.75,1.,sh);
+ float fade=1.-smoothstep(6.5,13.,length(vW.xz));
+ vec2 gq=abs(fract(vW.xz*.5)-.5)*2.;
+ float grid=1.-smoothstep(.0,.035,min(gq.x,gq.y));
+ vec3 col=mix(uPaper,uLine,grid*.5*fade);
+ col=mix(col,col*.9,sh*fade*.6);
+ gl_FragColor.rgb=mix(col,uHatch,max(c1,c2)*uHs*fade);}`;
+function inkify(m,ground){
+  m.onBeforeCompile=sh=>{Object.assign(sh.uniforms,U);
+    if(ground)sh.vertexShader="varying vec3 vW;\n"+sh.vertexShader.replace("#include <begin_vertex>","#include <begin_vertex>\n vW=(modelMatrix*vec4(transformed,1.0)).xyz;");
+    sh.fragmentShader="uniform vec3 uHatch;uniform vec3 uPaper;uniform vec3 uLine;uniform float uPx;uniform float uHs;\n"+(ground?"varying vec3 vW;\n":"")+sh.fragmentShader.replace("#include <dithering_fragment>",ground?FRAG_GROUND:FRAG_OBJ)};
+  m.customProgramCacheKey=()=>ground?"ink-ground":"ink-obj";return m}
+const outlines=[];
+function outlineMat(th,box){const m=new THREE.MeshBasicMaterial({side:THREE.BackSide});
+  m.onBeforeCompile=sh=>{sh.vertexShader=sh.vertexShader.replace("#include <begin_vertex>",`vec3 transformed=position+${box?"sign(position)":"normalize(position)"}*${th.toFixed(4)};`)};
+  m.customProgramCacheKey=()=>"ol"+th+box;outlines.push(m);return m}
+const phong=()=>inkify(new THREE.MeshPhongMaterial({color:0xffffff,shininess:0,specular:0x000000}));
+
+/* lights */
+const hemi=new THREE.HemisphereLight(0xffffff,0x8f8a7e,0.62),sun=new THREE.DirectionalLight(0xffffff,0.6);
+sun.position.set(-6.5,15,11);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera,{left:-9,right:9,top:11,bottom:-7,near:2,far:42});sun.shadow.bias=-0.0006;sun.shadow.normalBias=0.03;sun.shadow.radius=3;
+scene.add(hemi,sun,sun.target);
+const flares=LX.map(()=>{const l=new THREE.PointLight(0xffffff,0,5,2);scene.add(l);return l});
+
+/* ground + plinths */
+const groundMat=inkify(new THREE.MeshPhongMaterial({shininess:0,specular:0}),true);
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(120,120),groundMat);ground.rotation.x=-Math.PI/2;ground.receiveShadow=true;scene.add(ground);
+const plinthMat=phong(),plinthGeo=new THREE.CylinderGeometry(1.34,1.42,PL_H,56);
+const plOut=outlineMat(0.014,false);
+LX.forEach(x=>{const m=new THREE.Mesh(plinthGeo,plinthMat);m.position.set(x,PL_H/2,0);m.castShadow=m.receiveShadow=true;scene.add(m);
+  const o=new THREE.Mesh(new THREE.CylinderGeometry(1.355,1.435,PL_H+0.012,56),new THREE.MeshBasicMaterial({side:THREE.BackSide}));o.position.copy(m.position);o.userData.ol=1;scene.add(o);outlines.push(o.material)});
+
+/* instanced things */
+function inst(geo,mat,cap,shadow,ol){const m=new THREE.InstancedMesh(geo,mat,cap);m.frustumCulled=false;m.castShadow=shadow;m.receiveShadow=shadow;m.setColorAt(0,new CO(1,1,1));m.count=0;scene.add(m);
+  if(ol){const o=new THREE.InstancedMesh(geo,ol,cap);o.instanceMatrix=m.instanceMatrix;o.frustumCulled=false;o.count=0;scene.add(o);m.userData.o=o}return m}
+const bricks=inst(new THREE.BoxGeometry(BRICK[0],BRICK[1],BRICK[2]),phong(),3*256,true,outlineMat(0.011,true));
+const nodeS=inst(new THREE.IcosahedronGeometry(1,2),phong(),140,true,outlineMat(0.17,false));
+const nodeC=inst(new THREE.BoxGeometry(1.5,1.5,1.5),phong(),260,true,outlineMat(0.15,true));
+const brGeo=new THREE.CylinderGeometry(0.5,1,1,6,1);brGeo.translate(0,0.5,0);
+const branch=inst(brGeo,phong(),700,true,null);
+const sheets=inst(new THREE.BoxGeometry(1.5,SHEET_T*0.8,2.1),phong(),200,true,outlineMat(0.006,true));
+const roofPts=[[0.001,0.0],[1.05,0.0],[1.52,0.0],[1.5,0.08],[1.2,0.1],[0.7,0.3],[0.3,0.6],[0.1,0.86],[0.07,0.98],[0.001,1.02]].map(p=>new THREE.Vector2(p[0],p[1]));
+const roofGeo=new THREE.LatheGeometry(roofPts,8);
+const roofs=LX.map(()=>{const m=new THREE.Mesh(roofGeo,inkify(new THREE.MeshPhongMaterial({shininess:0,specular:0,flatShading:true})));m.castShadow=true;m.visible=false;scene.add(m);
+  const o=new THREE.Mesh(roofGeo,outlineMat(0.022,false));m.add(o);return m});
+
+/* halos and dust */
+const NP=2400,pPos=new Float32Array(NP*3),pCol=new Float32Array(NP*4),pSiz=new Float32Array(NP);
+const pGeo=new THREE.BufferGeometry();pGeo.setAttribute("position",new THREE.BufferAttribute(pPos,3));pGeo.setAttribute("col",new THREE.BufferAttribute(pCol,4));pGeo.setAttribute("siz",new THREE.BufferAttribute(pSiz,1));
+const pMat=new THREE.ShaderMaterial({transparent:true,depthWrite:false,uniforms:{uScale:{value:1}},
+  vertexShader:"attribute vec4 col;attribute float siz;varying vec4 vC;varying float vH;uniform float uScale;void main(){vC=col;vH=step(siz,0.);vec4 mv=modelViewMatrix*vec4(position,1.);gl_Position=projectionMatrix*mv;gl_PointSize=abs(siz)*uScale/-mv.z;}",
+  fragmentShader:"varying vec4 vC;varying float vH;void main(){float d=length(gl_PointCoord-.5)*2.;float s=smoothstep(1.,0.,d);float a=mix(s*s,smoothstep(1.,.7,d),vH);gl_FragColor=vec4(vC.rgb,vC.a*a);}"});
+const pts=new THREE.Points(pGeo,pMat);pts.frustumCulled=false;scene.add(pts);
+
+/* paper grain + vignette, drawn over the frame */
+const ovScene=new THREE.Scene(),ovCam=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
+const ovMat=new THREE.ShaderMaterial({transparent:true,depthTest:false,depthWrite:false,uniforms:{uRes:{value:new THREE.Vector2(1,1)},uInk:{value:new CO()},uVig:{value:.16},uPx:U.uPx},
+  vertexShader:"void main(){gl_Position=vec4(position.xy,0.,1.);}",
+  fragmentShader:"uniform vec2 uRes;uniform vec3 uInk;uniform float uVig;uniform float uPx;float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}void main(){vec2 uv=gl_FragCoord.xy/uRes;vec2 g=floor(gl_FragCoord.xy/uPx);float n=h(g);float f=h(vec2(floor(g.x/9.),g.y*.5));vec2 c=(uv-.5)*vec2(1.,.92);float v=smoothstep(.38,.8,length(c));gl_FragColor=vec4(uInk,uVig*v+.05*n*n+.022*f);}"});
+ovScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),ovMat));
+
+function applyTheme(){
+  dark=(document.documentElement.dataset.theme||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"))==="dark";
+  const p=PAL[dark?"dark":"light"];for(const k in p)P[k]=typeof p[k]==="number"&&k!=="hs"&&k!=="va"?new CO(p[k]):p[k];
+  renderer.setClearColor(P.bg,1);U.uHatch.value.copy(P.hatch);U.uPaper.value.copy(P.bg);U.uLine.value.copy(P.line);U.uHs.value=P.hs;
+  groundMat.color.copy(P.bg);plinthMat.color.copy(P.surface);outlines.forEach(m=>m.color.copy(P.outline));
+  ovMat.uniforms.uInk.value.copy(P.vig);ovMat.uniforms.uVig.value=P.va;
+  pMat.blending=dark?THREE.AdditiveBlending:THREE.NormalBlending;pMat.needsUpdate=true;
+  hemi.intensity=dark?0.6:0.62;
+  flares.forEach(l=>l.color.copy(P.glow));
+  P.lane={adaptive:P.accent,best:P.best,wide:P.wide};
+  P.draft={};for(const k in P.lane)P.draft[k]=P.lane[k].clone().lerp(P.bg,dark?0.42:0.62);
+  roofs.forEach((r,i)=>r.material.color.copy([P.wide,P.accent,P.best][i]));
+}
+
+/* ---------- per-frame scratch ---------- */
+const m4=new M4(),q0=new QT(),q1=new QT(),qI=new QT(),sv=new V3(),pv=new V3(),pa=new V3(),pb=new V3(),pc=new V3(),O=new V3(),c0=new CO(),c1=new CO();
+const qCube=new QT().setFromEuler(new THREE.Euler(0.62,0.79,0));
+let nBr=0,nS=0,nC=0,nB=0,nP=0;
+function addNode(kind,p,s,col){if(s<=0.002)return;sv.set(s,s,s);if(kind==="adaptive"){if(nS>=140)return;m4.compose(p,qI,sv);nodeS.setMatrixAt(nS,m4);nodeS.setColorAt(nS++,col)}else{if(nC>=260)return;m4.compose(p,qCube,sv);nodeC.setMatrixAt(nC,m4);nodeC.setColorAt(nC++,col)}}
+function addBranch(a,b,th,grow,col){if(nBr>=700||th<=0.001||grow<=0)return;pv.subVectors(b,a);const len=pv.length();if(len<1e-4)return;pv.multiplyScalar(1/len);q0.setFromUnitVectors(UP,pv);sv.set(th,len*grow,th);m4.compose(a,q0,sv);branch.setMatrixAt(nBr,m4);branch.setColorAt(nBr++,col)}
+function addPoint(p,size,col,alpha,hard){if(nP>=NP||alpha<=0.003)return;pPos[nP*3]=p.x;pPos[nP*3+1]=p.y;pPos[nP*3+2]=p.z;pCol[nP*4]=col.r;pCol[nP*4+1]=col.g;pCol[nP*4+2]=col.b;pCol[nP*4+3]=alpha;pSiz[nP++]=hard?-size:size}
+function slot(n,out,q){const ring=Math.floor(n/NB),th=((n%NB)+0.5*(ring%2))*6.283185/NB+0.3;out.set(Math.cos(th)*TW_R,PL_H+ring*RING_H+BRICK[1]/2+0.008,Math.sin(th)*TW_R);q.setFromAxisAngle(UP,-th+Math.PI/2)}
+
+const HUD={};
+function drawLane(A,ln,tau,c,sink){
+  const N=ln.total,lc=P.lane[ln.kind],dr=P.draft[ln.kind];let landed=0;while(landed<N&&ln.L[landed]<=tau)landed++;
+  const top=PL_H+RING_H*landed/NB,sinkY=-sink*(top+5.5),x=ln.x,finished=tau>=ln.sFin;
+  ln.top=top*(1-sink);ln.camTop=ln.top+lerp(MAST+TREE_H+A.rad+0.25,1.2,sst(0,1.3,tau-ln.sFin));
+  /* landed bricks */
+  for(let n=0;n<landed;n++){slot(n,pa,q0);pa.x+=x;pa.y+=sinkY;const t=tau-ln.L[n];let e=t<0.35?0.2*Math.exp(-15*t)*Math.cos(30*t):0;
+    sv.set(1+e*0.5,1-e,1+e*0.5);m4.compose(pa,q0,sv);bricks.setMatrixAt(nB,m4);
+    const Rd=ln.rounds[ln.tr[n]],bonus=n-Rd.n0===Rd.k-1;c0.copy(bonus?P.ochre:lc).multiplyScalar(0.9+0.16*hash(n*3+ln.li*71));bricks.setColorAt(nB++,c0)}
+  O.set(x,top+MAST+sinkY,0);
+  /* flying bricks */
+  for(let n=landed;n<N&&ln.F[n]<=tau;n++){const Rd=ln.rounds[ln.tr[n]],j=n-Rd.n0,bonus=j===Rd.k-1;
+    const f=(tau-ln.F[n])/(ln.L[n]-ln.F[n]),e=eio(f);
+    const src=bonus?(Rd.acc.length?Rd.pos[Rd.acc[Rd.acc.length-1]]:null):Rd.pos[Rd.acc[j]];
+    pa.copy(O);if(src)pa.add(src);slot(n,pb,q1);pb.x+=x;pb.y+=sinkY;
+    pc.addVectors(pa,pb).multiplyScalar(0.5);pc.y=Math.max(pa.y,pb.y)+0.55;pc.x+=(pc.x-x)*0.5;pc.z+=pc.z*0.5+0.25;
+    const u=1-e;pv.set(u*u*pa.x+2*u*e*pc.x+e*e*pb.x,u*u*pa.y+2*u*e*pc.y+e*e*pb.y,u*u*pa.z+2*u*e*pc.z+e*e*pb.z);
+    q0.setFromAxisAngle(UP,hash(n)*6.28+f*5).slerp(q1,e);const s=lerp(0.5,1,e);sv.set(s,s,s);m4.compose(pv,q0,sv);bricks.setMatrixAt(nB,m4);
+    c0.copy(bonus?P.ochre:lc);bricks.setColorAt(nB++,c0);addPoint(pv,0.55,P.glow,0.3*(1-e))}
+  /* mast */
+  if(!finished){pa.set(x,top+sinkY-0.02,0);addBranch(pa,O,0.03,1,P.mast);addNode("adaptive",O,0.045,P.ochre)}
+  /* trees: the round being verified, and the ones still resolving */
+  let lo=0,hi=ln.rounds.length-1,cur=-1;while(lo<=hi){const m=(lo+hi)>>1;if(ln.rounds[m].s0<=tau){cur=m;lo=m+1}else hi=m-1}
+  let flare=0;
+  for(let r=cur;r>=0&&r>cur-7;r--){const Rd=ln.rounds[r];if(tau>Rd.s1+0.75&&ln.F[Rd.n0+Rd.k-1]<=tau)continue;
+    const growing=tau<Rd.s1,u=tau-Rd.s1;
+    const q=tau<Rd.sb?0:growing?cl((c-(Rd.t0+Rd.w*A.pn))/A.base):1;
+    const brT=growing?1:1-cl(u/0.26);
+    if(!growing)flare+=Rd.acc.length/5*Math.exp(-u*6);
+    for(let i=0;i<Rd.w;i++){if(tau<Rd.sn[i])break;
+      const popD=cl(Rd.sn[i+1]-Rd.sn[i],0.09,0.4),pop=cl((tau-Rd.sn[i])/popD),aj=Rd.accIdx[i];
+      const v=cl((q-(0.1+0.72*(Rd.dep[i]+0.5)/(Rd.maxD+1)))/0.14);
+      pa.copy(O).add(Rd.pos[i]);pb.copy(O);if(Rd.par[i]>=0)pb.add(Rd.pos[Rd.par[i]]);
+      if(brT>0){c0.copy(P.mast);if(aj>=0)c0.lerp(lc,v);addBranch(pb,pa,A.rad*(aj>=0?0.3+0.16*v:0.3*(1-0.45*v))*brT,cl((tau-Rd.sn[i])/(popD*0.6)),c0)}
+      if(aj>=0){if(tau>=ln.F[Rd.n0+aj])continue;
+        c0.copy(dr).lerp(lc,v);addNode(ln.kind,pa,A.rad*eob(pop)*(1+0.22*v+(growing?0:0.07*Math.sin(u*28))),c0);
+        if(v>0)addPoint(pa,A.rad*(dark?9:8),P.glow,(dark?0.5:0.42)*v)}
+      else if(growing){c0.copy(dr).lerp(P.rej,v);addNode(ln.kind,pa,A.rad*eob(pop)*(1-0.2*v),c0)}
+      else{const k=cl(u/0.34);if(k<1){pa.y-=1.3*u*u;addNode(ln.kind,pa,A.rad*0.8*(1-k)*(1-k),P.rej);
+        for(let m=0;m<4;m++){const hs=Rd.ri*37+i*11+m*5+ln.li*3,ang=hash(hs)*6.28,sp=0.5+hash(hs+1)*1.1;
+          pb.set(pa.x+Math.cos(ang)*sp*u,pa.y+(hash(hs+2)-0.2)*1.2*u-1.6*u*u,pa.z+Math.sin(ang)*sp*u);addPoint(pb,0.05+0.25*A.rad,dark?P.wide:P.ink,(dark?0.7:0.55)*(1-cl(u/0.5)),true)}}}}}
+  const fl=flares[ln.li];fl.intensity=Math.min(1.1,flare)*(dark?0.9:0.55);fl.position.set(x,O.y+0.9,0.9);
+  /* roof */
+  const rf=roofs[ln.li],t=tau-ln.sFin-0.12;rf.visible=t>0;
+  if(t>0){const rest=PL_H+RING_H*Math.ceil(N/NB)+0.01;rf.position.set(x,rest+3.4*(1-bounce(cl(t/0.75)))+sinkY,0);rf.rotation.y=Math.PI/8;const s=0.86;rf.scale.set(s,s,s)}
+  /* hud state */
+  const Rc=cur>=0?ln.rounds[cur]:null,done=c>=ln.fin;
+  return{w:Rc?Rc.w:0,ms:Rc?Rc.ms:0,tok:done?N:(Rc?(tau<Rc.s1?Rc.n0:Rc.n0+Rc.k):0),done}
+}
+function drawSheets(a,x){
+  const nA=acts[a].sheets,nB_=acts[(a+1)%acts.length].sheets,n=Math.max(nA,nB_);let k=0,top=0;
+  for(let i=0;i<n;i++){let y=SHEET_T*(i+0.5),dx=0,s=1,rot=(hash(i*5+1)-0.5)*0.22;
+    if(i>=Math.min(nA,nB_)){
+      if(nB_>nA){const ti=0.4+(i-nA)/(nB_-nA)*1.25,f=cl((x-(ti-0.42))/0.42);if(x<=0||f<=0)continue;y+=(1-f*f)*1.2;s=0.3+0.7*f;rot+=(1-f)*(hash(i)-0.5)*1.6}
+      else{if(x>0){const ti=0.05+(nA-1-i)/(nA-nB_)*0.8,f=cl((x-ti)/0.5);if(f>=1)continue;y+=f*f*1.5;dx=f*f*(hash(i)-0.5)*3;s=1-f;rot+=f*2}}}
+    if(y<SHEET_T*(i+0.5)+0.01&&y>top)top=y;
+    pa.set(SHEET_P[0]+(hash(i*3+2)-0.5)*0.09+dx,y,SHEET_P[1]+(hash(i*7+4)-0.5)*0.09);q0.setFromAxisAngle(UP,rot);sv.set(s,1,s);m4.compose(pa,q0,sv);sheets.setMatrixAt(k,m4);
+    c0.copy(P.sheet).multiplyScalar(0.93+0.07*hash(i*13+7));sheets.setColorAt(k++,c0)}
+  sheets.count=k;sheets.userData.o.count=k;sheets.instanceMatrix.needsUpdate=true;sheets.instanceColor.needsUpdate=true;return top}
+
+/* ---------- camera ---------- */
+let W=1,H=1,narrow=false,azUser=0,tg=0;
+const tgt=new V3(),v3=new V3();
+function setCamera(A,tau,x,maxTop,sink){
+  const asp=W/H,tanH=Math.tan(cam.fov*Math.PI/360);
+  const fT=narrow?0.57:(asp<1.2?0.24:0.175),fL=narrow?0.85:(asp<1.2?0.86:0.85),yb=-0.5;
+  const Wh=narrow?5.9:(asp<1.2?6.05:5.75),span=maxTop+0.4-yb;
+  const d=Math.max(span/(fL-fT)/(2*tanH),Wh/(tanH*asp)),visH=2*d*tanH;
+  const fA=fL-Math.max(0,(fL-fT)-span/visH)*0.5;
+  const az=0.2*Math.sin(tg/LOOP*12.566+0.5)+azUser,el=0.26+0.035*Math.sin(tg/LOOP*6.283+1);
+  tgt.set(CAM_X,yb+(fA-0.5)*visH,0);
+  for(let k=0;k<2;k++){
+    cam.position.set(tgt.x+d*Math.sin(az)*Math.cos(el),tgt.y+d*Math.sin(el),tgt.z+d*Math.cos(az)*Math.cos(el));
+    cam.lookAt(tgt);cam.updateMatrixWorld();
+    if(!k)tgt.y-=(proj(CAM_X,0,1.62)[1]/H-fA)*visH}
+  pMat.uniforms.uScale.value=renderer.domElement.height/(2*tanH);
+}
+const proj=(x,y,z)=>{v3.set(x,y,z).project(cam);return[(v3.x+1)/2*W,(1-v3.y)/2*H]};
+
+/* ---------- HUD ---------- */
+const el={ctxv:$("#ctxv"),pnv:$("#pnv"),basev:$("#basev"),clk:$("#clk"),slow:$("#slow"),narr:$("#narr"),punch:$("#punch"),dial:$("#dial"),stack:$("#stackl"),brand:$("#brand"),play:$("#play"),scrub:$("#scrub"),lanes:[0,1,2].map(i=>$("#lane"+i))};
+const cache=new Map();
+const put=(node,html,key)=>{key=key||node.id;if(cache.get(key)!==html){cache.set(key,html);node.innerHTML=html}};
+function buildHud(){
+  cache.clear();
+  el.dial.innerHTML=acts.map((A,i)=>`<button type="button" data-a="${i}" aria-pressed="false" title="${ctx(A.id)}"><i style="height:calc(${(3+Math.log10(A.sheets)*11).toFixed(1)}px*var(--s))"></i>${ctx(A.id)}</button>`).join("");
+  el.lanes.forEach((n,i)=>{n.className="lane "+acts[0].lanes[i].kind;n.innerHTML=`<div class="n"><i></i><span></span></div><div class="r"></div><div class="st"></div>`});
+  $("#legend").innerHTML=`<span><i class="a"></i>${tr("leg_a")}</span><span><i class="o"></i>${tr("leg_o")}</span>`;
+  el.brand.innerHTML=`<span class="t">${tr("title")}</span><span>${tr("brandL")} · ${tr("brandR")}</span>`;
+}
+function hud(a,A,tau,x,c,st,stackTop){
+  const hA=x>0.55?acts[(a+1)%acts.length]:A,inTr=x>0,sc=parseFloat(stage.style.getPropertyValue("--s")||1);
+  put(el.ctxv,ctx(hA.id));put(el.pnv,nf(hA.pn,hA.pn<10?2:1)+" ms");put(el.basev,tr("base")(hA.base));
+  el.dial.querySelectorAll("button").forEach((b,i)=>{const on=i===hA.ai;if((b.getAttribute("aria-pressed")==="true")!==on)b.setAttribute("aria-pressed",on)});
+  put(el.clk,nf(Math.min(c,A.maxFin)/1000,3)+" s");
+  put(el.slow,inTr||c>=A.maxFin?"&nbsp;":tr("slow")(1000/A.speed(tau)));
+  const fa=A.lanes[1].fin,fb=A.lanes[2].fin,ly=Math.max(...A.lanes.map(l=>proj(l.x,0,1.62)[1]));
+  el.lanes.forEach((n,i)=>{const ln=A.lanes[i],s=st[i];
+    put(n.children[0].children[1],tr("lane")(ln.kind,ln.width,narrow),"ln"+i);put(n.children[1],(narrow?tr("roleS"):tr("role"))[ln.kind],"lr"+i);
+    const stn=n.children[2];
+    put(stn,s.done?(narrow?tr("doneS")(ln.fin/1000):tr("done")(ln.total,ln.fin/1000)):`<span class="w">${narrow?"w "+s.w:tr("width")(s.w)}</span>${narrow?"":` <span class="m">· ${nf(s.ms,0)} ms</span>`} · ${s.tok}/${ln.total}`,"ls"+i);
+    const cls="st"+(s.done?" done":"")+(s.done&&ln.fin<=Math.min(fa,fb,A.lanes[0].fin)?" first":"");if(stn.className!==cls)stn.className=cls;
+    const p=proj(ln.x,0,1.62);n.style.transform=`translate(${p[0].toFixed(1)}px,${(ly+4).toFixed(1)}px)`;n.style.opacity=inTr?String(1-sst(0,0.5,x)):String(sst(0,0.5,tau))});
+  const ph=tau>=A.sEnd+0.25?2:tau>=A.tb+1.3?1:0,last=A.ai===acts.length-1;
+  const punchOn=last&&ph===2&&!inTr;
+  put(el.narr,punchOn?"":tr("narr")[A.id][ph](A.d));el.narr.style.opacity=inTr||punchOn?"0":"1";
+  if(el.punch.classList.contains("on")!==punchOn)el.punch.classList.toggle("on",punchOn);
+  if(last){const m=R.long.measured;put(el.punch,tr("punch")({pct:m.adaptive_vs_best_fixed_pct,se:m.stderr_pct,n:R.long.prompts,ahead:m.adaptive_ahead,ctx:ctx("long"),a:A.d.a,b:A.d.b,w:A.d.w,x:LIVE.summary.mean_ratio,xmin:LIVE.summary.min_ratio,xmax:LIVE.summary.max_ratio}))}
+  const sp=proj(SHEET_P[0],stackTop+0.1,SHEET_P[1]);put(el.stack,tr("stack")(hA.sheets,ctx(hA.id)));el.stack.style.transform=`translate(${Math.min(sp[0],W-(narrow?44:70)*sc).toFixed(1)}px,${(sp[1]).toFixed(1)}px) translate(-50%,-150%)`;el.stack.style.opacity=inTr?"0":"1";
+  if(document.activeElement!==el.scrub)el.scrub.value=Math.round(tg/LOOP*1000);
+}
+
+/* ---------- frame ---------- */
+function draw(){
+  nBr=nS=nC=nB=nP=0;
+  const{a,A,tau,x}=locate(tg),sink=eio(cl(x/0.95)),c=A.clockAt(tau);
+  const st=A.lanes.map(ln=>drawLane(A,ln,tau,c,sink));
+  const stackTop=drawSheets(a,x);
+  for(const m of [bricks,nodeS,nodeC,branch]){const n=m===bricks?nB:m===nodeS?nS:m===nodeC?nC:nBr;m.count=n;if(m.userData.o)m.userData.o.count=n;m.instanceMatrix.needsUpdate=true;if(m.instanceColor)m.instanceColor.needsUpdate=true}
+  pGeo.setDrawRange(0,nP);pGeo.attributes.position.needsUpdate=pGeo.attributes.col.needsUpdate=pGeo.attributes.siz.needsUpdate=true;
+  const nx=acts[(a+1)%acts.length],cNow=Math.max(A.lanes[0].camTop,A.lanes[1].camTop,A.lanes[2].camTop,A.sheets*SHEET_T+0.75),cNext=Math.max(MAST+TREE_H+nx.rad+0.25,nx.sheets*SHEET_T+0.75);
+  setCamera(A,tau,x,lerp(cNow,cNext,sst(0,1.3,x)),sink);
+  renderer.clear();renderer.render(scene,cam);renderer.render(ovScene,ovCam);
+  hud(a,A,tau,x,c,st,stackTop);
+}
+function fit(){
+  W=stage.clientWidth;H=stage.clientHeight;narrow=W<700;stage.classList.toggle("narrow",narrow);
+  const pr=CAPTURE?1:Math.min(window.devicePixelRatio||1,2);
+  stage.style.setProperty("--s",(narrow?cl(W/420,0.8,1.2):cl(W/1440,0.62,1.5)).toFixed(3));
+  renderer.setPixelRatio(pr);renderer.setSize(W,H,false);cam.aspect=W/H;cam.updateProjectionMatrix();
+  U.uPx.value=pr*Math.max(1,H/900);ovMat.uniforms.uRes.value.set(W*pr,H*pr);
+  if(W<700&&sun.shadow.mapSize.x!==1024){sun.shadow.mapSize.set(1024,1024);if(sun.shadow.map){sun.shadow.map.dispose();sun.shadow.map=null}}
+}
+
+/* ---------- run loop ---------- */
+const reduced=!CAPTURE&&!QS.has("t")&&matchMedia("(prefers-reduced-motion: reduce)").matches;
+const FINAL=starts[acts.length-1]+acts[acts.length-1].D+acts[acts.length-1].H*0.55;
+let playing=!reduced&&!QS.has("t"),running=false,visible=true,last=0,t0=0;
+if(QS.has("t"))tg=(+QS.get("t")%LOOP+LOOP)%LOOP;else if(reduced)tg=FINAL;
+function label(){put(el.play,tr(playing?"play":"paused"))}
+function frame(now){if(!running)return;const dt=Math.min(0.1,(now-last)/1000);last=now;
+  if(CAPTURE)tg=((now-t0)/1000)%LOOP;else tg=(tg+dt)%LOOP;draw();requestAnimationFrame(frame)}
+function start(){if(running||!playing||!visible||document.hidden)return;running=true;last=performance.now();if(CAPTURE)t0=last-tg*1000;requestAnimationFrame(frame)}
+function stop(){running=false}
+el.play.addEventListener("click",()=>{playing=!playing;if(playing){if(reduced&&Math.abs(tg-FINAL)<0.01)tg=0;start()}else stop();label()});
+el.scrub.addEventListener("input",()=>{tg=el.scrub.value/1000*LOOP*0.9999;if(!running)draw()});
+el.dial.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;tg=starts[+b.dataset.a];if(!running)draw()});
+let drag=null;
+canvas.addEventListener("pointerdown",e=>{if(CAPTURE)return;drag={x:e.clientX,az:azUser};canvas.setPointerCapture(e.pointerId)});
+canvas.addEventListener("pointermove",e=>{if(!drag)return;azUser=cl(drag.az-(e.clientX-drag.x)/W*2.2,-1.1,1.1);if(!running)draw()});
+canvas.addEventListener("pointerup",()=>{drag=null});canvas.addEventListener("pointercancel",()=>{drag=null});
+canvas.addEventListener("dblclick",()=>{azUser=0;if(!running)draw()});
+new IntersectionObserver(es=>{visible=es[0].isIntersecting;if(visible)start();else stop()},{threshold:0.05}).observe(stage);
+document.addEventListener("visibilitychange",()=>{if(document.hidden)stop();else start()});
+addEventListener("resize",()=>{fit();if(!running)draw()});
+onTheme=()=>{applyTheme();if(!running)draw()};
+onLang=()=>{buildHud();label();if(!running)draw()};
+applyTheme();buildHud();fit();label();draw();
+const go=()=>{fit();draw();start();window.__ready=true};
+if(document.fonts&&document.fonts.ready)document.fonts.ready.then(go);else go();
+
+/* hooks for verification and screen capture */
+window.__seek=t=>{tg=(t%LOOP+LOOP)%LOOP;playing=false;stop();label();draw()};
+window.__loop={LOOP,starts,acts:acts.map(A=>({id:A.id,D:A.D,H:A.H,ta:A.ta,tb:A.tb,s0:A.s0,s1:A.s1,Tend:A.Tend,sEnd:A.sEnd,sheets:A.sheets}))};
+window.__audit=()=>acts.map(A=>({id:A.id,base_ms:A.base,per_node_ms:A.pn,lanes:A.lanes.map(l=>({key:l.key,kind:l.kind,fin:l.fin,total:l.total,tok_s:l.tok_s,sFin:l.sFin,
+  rounds:l.rounds.map(r=>({w:r.w,k:r.k,ms:r.ms,par:r.par,acc:r.acc,t0:r.t0,nodes:r.pos.length,n0:r.n0}))}))}));
+window.__hud=()=>({ctx:el.ctxv.textContent,pn:el.pnv.textContent,base:el.basev.textContent,clk:el.clk.textContent,slow:el.slow.textContent,narr:el.narr.textContent,punch:el.punch.classList.contains("on")?el.punch.textContent:"",lanes:el.lanes.map(n=>n.textContent)});
+})();
+
+</script>
+</body>
+</html>
