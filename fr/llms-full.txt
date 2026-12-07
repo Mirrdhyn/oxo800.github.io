@@ -1,0 +1,4 @@
+# 0x0800 SRL
+
+Version française des articles : https://0x0800.com/fr/blog/ (Markdown brut : ajouter index.md à l'URL).
+Description complète de la société, en anglais : https://0x0800.com/llms-full.txt

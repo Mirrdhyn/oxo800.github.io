@@ -37,33 +37,30 @@ Pricing is not published. Work is quoted per engagement after an on-site scoping
 Measurements published from in-house hardware, reproducible command by command.
 Each article also exists as raw Markdown: append index.md to its URL (e.g. https://0x0800.com/blog/laguna-s21-single-spark/index.md). French versions live under /fr/blog/.
 
-- A private AI on a EUR 1,900 card: what the Intel Arc Pro B70 changes for regulated professions (23 October 2026) —
-  https://0x0800.com/blog/ia-locale-b70-metiers/
-  A 27B-parameter model on one Intel card, with no document leaving the company: speed against
-  vLLM, an office case with four colleagues, and answers an auditor can replay token for token.
-- TensorFold on the Intel Arc Pro B70: from a Python port to a Zig engine (23 October 2026) —
-  https://0x0800.com/blog/tensorfold-xe2-b70/
-  Porting an exact inference engine to Intel Xe2: first Python over torch.xpu, then Zig over Level
-  Zero without PyTorch. Qwen3.8-27B at 122.9 tok/s single stream; fair comparison with vLLM
-  (MTP4 and DFlash2) and llama.cpp; merged upstream in TensorFold 1.0.12 (PR #802).
-- DeepSeek-V4-Flash-0731 on two DGX Spark: the complete recipe (4 August 2026) —
-  https://0x0800.com/blog/dsv4-2x-spark-recette/
-  End-to-end tensor-parallel setup on two GB10 boxes: RoCE networking, build, checkpoint transfer,
-  launch. Then the measurements: code quality judged by execution (96/100 over 100 draws),
-  throughput by workload, session capacity, thermals and RDMA interconnect latency, plus the
-  traps that each cost an hour.
-- DSv4 on 2x DGX Spark: assembly, measurements, tuning (4 August 2026) —
-  https://0x0800.com/blog/dsv4-2x-spark-rapport/
-  The reproducible companion report: both software paths end to end, the +31 s first-token
-  latency cliff introduced by the b12x MoE backend, the one-knob sweep, and the single-parameter
-  law that caps single-stream throughput. Twelve parameters discarded out of sixteen.
-- Serving Laguna S 2.1 NVFP4 on a single DGX Spark (23 July 2026) —
-  https://0x0800.com/blog/laguna-s21-single-spark/
-  A 117.6B-parameter MoE on one unified-memory box: memory hygiene, native 256K context,
-  DFlash speculative decoding, throughput benchmarks.
-- Running vLLM properly on a DGX Spark, GB10 (20 July 2026) —
-  https://0x0800.com/blog/dgx-spark-vllm-nvfp4/
-  The three bugs that block the build and first server on SM121, and how to fix them.
+- Intel Arc Pro B70: 2x generation speed on a 121,000-token prompt (7 December 2026) — https://0x0800.com/blog/tensorfold-adaptive-tree-width/
+  With PR #3052, TensorFold picks its draft-tree width every round: level with the best fixed setting under 8,000 tokens, +6 % at 121,000, and about 2x the default.
+  Markdown: https://0x0800.com/blog/tensorfold-adaptive-tree-width/index.md
+- Intel D270 vs RTX PRO 6000: the 5.9x is real, on very narrow ground (21 November 2026) — https://0x0800.com/blog/intel-d270-5-9x/
+  Intel's 5.9x comes from FP64 option pricing. On inference the gap shrinks to 12 %, at a little over half the power, and the D270's 160 to 480 GB of LPDDR5X matter more for local deployment.
+  Markdown: https://0x0800.com/blog/intel-d270-5-9x/index.md
+- A private AI on a €1,900 card: what the Intel Arc Pro B70 changes for regulated professions (23 October 2026) — https://0x0800.com/blog/ia-locale-b70-metiers/
+  A 27-billion-parameter model on a €1,900 (ex-VAT) Intel card, with no document leaving the premises: speed against vLLM, office cases and answers an auditor can replay.
+  Markdown: https://0x0800.com/blog/ia-locale-b70-metiers/index.md
+- TensorFold on Intel Arc Pro B70: from a Python port to a Zig engine (23 October 2026) — https://0x0800.com/blog/tensorfold-xe2-b70/
+  How we ported the TensorFold inference engine to the Intel Arc Pro B70 (Xe2), first in Python, then in Zig on Level Zero: Qwen3.8-27B at 122.9 tok/s, measured against vLLM and llama.cpp.
+  Markdown: https://0x0800.com/blog/tensorfold-xe2-b70/index.md
+- DeepSeek-V4-Flash 0731 on 2× DGX Spark: Setup, Measurements, Tuning (4 August 2026) — https://0x0800.com/blog/dsv4-2x-spark-rapport/
+  Twelve serving parameters ruled out of sixteen, a +31 s latency cliff with b12x, and 188.9 tok/s at sixteen streams with DeepSeek-V4-Flash on two DGX Spark.
+  Markdown: https://0x0800.com/blog/dsv4-2x-spark-rapport/index.md
+- Serving DeepSeek-V4-Flash-0731 on Two DGX Spark (TP=2): The Full Recipe (4 August 2026) — https://0x0800.com/blog/dsv4-2x-spark-recette/
+  96/100 correct code judged by execution, 78.55 tok/s single-stream and 188.9 tok/s at sixteen streams with DeepSeek-V4-Flash-0731 on two DGX Spark.
+  Markdown: https://0x0800.com/blog/dsv4-2x-spark-recette/index.md
+- Serving Laguna S 2.1 NVFP4 on a single NVIDIA DGX Spark (GB10): the complete runbook (23 July 2026) — https://0x0800.com/blog/laguna-s21-single-spark/
+  vLLM runbook to serve Laguna S 2.1 NVFP4 (117B, MoE) on a single DGX Spark GB10: avoiding the JIT OOM, 256K context, DFlash speculative decoding, detailed throughput benchmarks.
+  Markdown: https://0x0800.com/blog/laguna-s21-single-spark/index.md
+- Running vLLM on an NVIDIA DGX Spark (GB10): from git clone to NVFP4 inference (20 July 2026) — https://0x0800.com/blog/dgx-spark-vllm-nvfp4/
+  Full vLLM install on a DGX Spark GB10 (SM121): the three bugs that block the build and the launch of an NVFP4 model, and how to fix them.
+  Markdown: https://0x0800.com/blog/dgx-spark-vllm-nvfp4/index.md
 
 ## Products
 
