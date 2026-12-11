@@ -37,6 +37,9 @@ Pricing is not published. Work is quoted per engagement after an on-site scoping
 Measurements published from in-house hardware, reproducible command by command.
 Each article also exists as raw Markdown: append index.md to its URL (e.g. https://0x0800.com/blog/laguna-s21-single-spark/index.md). French versions live under /fr/blog/.
 
+- Intel Arc Pro B70: the drafter only read the end of the prompt (11 December 2026) — https://0x0800.com/blog/tensorfold-drafter-window/
+  TensorFold's drafter now sees the end of the prompt on Intel Arc Pro B70: +79 % when the answer is in it, +11.8 % on the receipt, same tokens.
+  Markdown: https://0x0800.com/blog/tensorfold-drafter-window/index.md
 - Intel Arc Pro B70: 2x generation speed on a 121,000-token prompt (7 December 2026) — https://0x0800.com/blog/tensorfold-adaptive-tree-width/
   With PR #3052, TensorFold picks its draft-tree width every round: level with the best fixed setting under 8,000 tokens, +6 % at 121,000, and about 2x the default.
   Markdown: https://0x0800.com/blog/tensorfold-adaptive-tree-width/index.md

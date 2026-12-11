@@ -25,6 +25,8 @@ Not published. Work is quoted per engagement after an on-site scoping day. Price
 
 Benchmarks are run on in-house hardware and released with their method, their commands verbatim, and their caveats. What was not verified is stated as such.
 
+- Intel Arc Pro B70: the drafter only read the end of the prompt (11 December 2026) — https://0x0800.com/blog/tensorfold-drafter-window/
+  TensorFold's drafter now sees the end of the prompt on Intel Arc Pro B70: +79 % when the answer is in it, +11.8 % on the receipt, same tokens.
 - Intel Arc Pro B70: 2x generation speed on a 121,000-token prompt (7 December 2026) — https://0x0800.com/blog/tensorfold-adaptive-tree-width/
   With PR #3052, TensorFold picks its draft-tree width every round: level with the best fixed setting under 8,000 tokens, +6 % at 121,000, and about 2x the default.
 - Intel D270 vs RTX PRO 6000: the 5.9x is real, on very narrow ground (21 November 2026) — https://0x0800.com/blog/intel-d270-5-9x/
