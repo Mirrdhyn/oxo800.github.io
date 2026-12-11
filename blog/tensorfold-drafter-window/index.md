@@ -26,7 +26,7 @@ The output did not suffer: the big model checks every proposal, and the output t
 
 ## The fix first cost speed
 
-The fix is one condition: only skip when there are rows to skip. But a drafter that finally sees 2,047 positions every round does more work than one that saw only a few. On its own, the fix is therefore slower than main at most prompt lengths, by 2 to 11 %. It only wins clearly where seeing the prompt really helps: when the model is asked to copy back a line from it, +59 %.
+The fix is one condition: only skip when there are rows to skip. But a drafter that finally sees 2,047 positions every round does more work than one that saw only a few. On its own, the fix is therefore slower than main at most prompt lengths, by 2 to 11 %. It only wins clearly on one task: copying back a line that sits in the prompt, +59 %.
 
 To ship the fix without a loss, we made that work cheaper, with two kernels that produce the same bytes as the ones they replace:
 
@@ -48,7 +48,7 @@ Six fresh servers on the same card, in the order main, fix alone, full PR, full 
 | 58,543 | 44.54 | 43.68 | 49.02 | +10.1 % |
 | 121,022 | 29.99 | 27.63 | 31.43 | +4.8 % |
 
-One cell stays under main: 1,348 tokens, at −2.5 %. The two main servers there differ from each other by 4 % (99.20 and 95.18), and the two pairs read 0.952 and 0.999. We publish it as it is.
+One cell stays under main: 1,348 tokens, at −2.5 %. The two main servers there differ from each other by 4 % (99.20 and 95.18), and the two pairs read 0.952 and 0.999. We publish it as measured.
 
 On five tasks of 6,300 to 6,500 tokens, same protocol, the full PR is ahead of main everywhere (tokens kept per round: median of each version's first server):
 

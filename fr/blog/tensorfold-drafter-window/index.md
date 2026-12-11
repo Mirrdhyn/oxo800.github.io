@@ -26,7 +26,7 @@ Le texte produit n'en souffrait pas : le gros modèle vérifie chaque propositio
 
 ## Corriger coûtait d'abord de la vitesse
 
-La correction tient en une condition : n'appeler le saut que s'il y a des lignes à sauter. Mais un brouillonneur qui voit enfin 2 047 positions à chaque tour fait plus de calcul qu'un brouillonneur qui n'en voyait que quelques-unes. Seule, la correction est donc plus lente que main sur la plupart des longueurs de prompt, de 2 à 11 %. Elle ne gagne nettement que là où voir le prompt aide vraiment : quand on demande au modèle de recopier une ligne qui s'y trouve, +59 %.
+La correction tient en une condition : n'appeler le saut que s'il y a des lignes à sauter. Mais un brouillonneur qui voit enfin 2 047 positions à chaque tour fait plus de calcul qu'un brouillonneur qui n'en voyait que quelques-unes. Seule, la correction est donc plus lente que main sur la plupart des longueurs de prompt, de 2 à 11 %. Elle ne gagne nettement que sur une tâche : recopier une ligne qui se trouve dans le prompt, +59 %.
 
 Pour livrer la correction sans perte, nous avons rendu ce calcul moins cher, avec deux noyaux qui produisent les mêmes octets que ceux qu'ils remplacent :
 
@@ -48,7 +48,7 @@ Six serveurs neufs sur la même carte, dans l'ordre main, correction seule, PR c
 | 58 543 | 44,54 | 43,68 | 49,02 | +10,1 % |
 | 121 022 | 29,99 | 27,63 | 31,43 | +4,8 % |
 
-Une cellule reste sous main : 1 348 jetons, à −2,5 %. Les deux serveurs main y diffèrent eux-mêmes de 4 % (99,20 et 95,18), et les deux paires donnent 0,952 et 0,999. Nous la publions telle quelle.
+Une cellule reste sous main : 1 348 jetons, à −2,5 %. Les deux serveurs main y diffèrent eux-mêmes de 4 % (99,20 et 95,18), et les deux paires donnent 0,952 et 0,999. Nous la publions telle que mesurée.
 
 Sur cinq tâches de 6 300 à 6 500 jetons, même protocole, la PR complète est devant main partout (jetons gardés par tour : médiane du premier serveur de chaque version) :
 
